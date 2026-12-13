@@ -36,6 +36,14 @@ data class UserPlaylist(
     val thumbnail: String? = null,
 )
 
+data class DownloadedPlaylist(
+    val id: String,
+    val name: String,
+    val author: String? = null,
+    val thumbnail: String? = null,
+    val songIds: List<String> = emptyList(),
+)
+
 /**
  * The sidebar as the listener left it. [width] is in dp; [folded] holds the headings whose rows are
  * tucked away, and [off] the rows switched off under Edit Sidebar.
@@ -207,18 +215,145 @@ object DesktopPrefs {
         }
     }
 
-    // Downloaded songs
+    // Downloaded songs & playlists
 
     private val _downloaded = MutableStateFlow(records("downloaded_songs").flatten().toSet())
     val downloaded: StateFlow<Set<String>> = _downloaded.asStateFlow()
 
+    private val _downloadedPaths = MutableStateFlow(readDownloadedPaths())
+    val downloadedPaths: StateFlow<Map<String, String>> = _downloadedPaths.asStateFlow()
+
+    private val _downloadedSongs = MutableStateFlow(readDownloadedSongs())
+    val downloadedSongs: StateFlow<List<SongItem>> = _downloadedSongs.asStateFlow()
+
+    private val _downloadedPlaylists = MutableStateFlow(readDownloadedPlaylists())
+    val downloadedPlaylists: StateFlow<List<DownloadedPlaylist>> = _downloadedPlaylists.asStateFlow()
+
     fun isDownloaded(id: String): Boolean = id in _downloaded.value
 
+    fun downloadedFilePath(id: String): String? = _downloadedPaths.value[id]
+
     fun markDownloaded(id: String) {
+        if (id in _downloaded.value) return
         val updated = _downloaded.value + id
         put("downloaded_songs", updated.joinToString(RECORD.toString()).ifEmpty { null })
         _downloaded.value = updated
     }
+
+    fun markDownloaded(song: SongItem, filePath: String? = null) {
+        val updatedIds = _downloaded.value + song.id
+        val updatedSongs = listOf(song) + _downloadedSongs.value.filterNot { it.id == song.id }
+        val updatedPaths = if (!filePath.isNullOrBlank()) _downloadedPaths.value + (song.id to filePath) else _downloadedPaths.value
+        val values = buildMap<String, String?> {
+            put("downloaded_songs", updatedIds.joinToString(RECORD.toString()).ifEmpty { null })
+            put("downloaded_song_items", encodeSongs(updatedSongs).joinToString(RECORD.toString()) { it.joinToString(FIELD.toString()) })
+            if (updatedPaths != _downloadedPaths.value) {
+                put("downloaded_paths", encodePaths(updatedPaths))
+            }
+        }
+        putAll(values)
+        _downloaded.value = updatedIds
+        _downloadedSongs.value = updatedSongs
+        _downloadedPaths.value = updatedPaths
+    }
+
+    fun unmarkDownloaded(id: String) {
+        val updatedIds = _downloaded.value - id
+        val updatedSongs = _downloadedSongs.value.filterNot { it.id == id }
+        val updatedPaths = _downloadedPaths.value - id
+        putAll(
+            mapOf(
+                "downloaded_songs" to updatedIds.joinToString(RECORD.toString()).ifEmpty { null },
+                "downloaded_song_items" to encodeSongs(updatedSongs).joinToString(RECORD.toString()) { it.joinToString(FIELD.toString()) }.ifEmpty { null },
+                "downloaded_paths" to encodePaths(updatedPaths),
+            ),
+        )
+        _downloaded.value = updatedIds
+        _downloadedSongs.value = updatedSongs
+        _downloadedPaths.value = updatedPaths
+    }
+
+    fun saveDownloadedPlaylist(
+        id: String,
+        name: String,
+        author: String?,
+        thumbnail: String?,
+        songs: List<SongItem>,
+    ): DownloadedPlaylist {
+        val uniqueSongs = songs.distinctBy { it.id }
+        val entry = DownloadedPlaylist(
+            id = id,
+            name = name.ifBlank { "Playlist" },
+            author = author?.ifBlank { null },
+            thumbnail = thumbnail?.ifBlank { null } ?: uniqueSongs.firstOrNull()?.thumbnail,
+            songIds = uniqueSongs.map { it.id },
+        )
+        val updated = listOf(entry) + _downloadedPlaylists.value.filterNot { it.id == id }
+        putAll(
+            mapOf(
+                "downloaded_playlists" to encodeDownloadedPlaylists(updated),
+                "downloaded_playlist_songs_$id" to encodeSongs(uniqueSongs).joinToString(RECORD.toString()) { it.joinToString(FIELD.toString()) }.ifEmpty { null },
+            ),
+        )
+        _downloadedPlaylists.value = updated
+        return entry
+    }
+
+    fun downloadedPlaylist(id: String): DownloadedPlaylist? = _downloadedPlaylists.value.find { it.id == id }
+
+    fun downloadedPlaylistSongs(id: String): List<SongItem> = decodeSongs(records("downloaded_playlist_songs_$id"))
+
+    fun removeDownloadedPlaylist(id: String) {
+        val updated = _downloadedPlaylists.value.filterNot { it.id == id }
+        putAll(
+            mapOf(
+                "downloaded_playlists" to encodeDownloadedPlaylists(updated),
+                "downloaded_playlist_songs_$id" to null,
+            ),
+        )
+        _downloadedPlaylists.value = updated
+    }
+
+    private fun readDownloadedPaths(): Map<String, String> =
+        records("downloaded_paths").mapNotNull { f ->
+            val id = f.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val path = f.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            id to path
+        }.toMap()
+
+    private fun encodePaths(paths: Map<String, String>): String? =
+        paths.entries
+            .map { listOf(it.key, it.value) }
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString(RECORD.toString()) { it.joinToString(FIELD.toString()) }
+
+    private fun readDownloadedSongs(): List<SongItem> {
+        val stored = decodeSongs(records("downloaded_song_items"))
+        val knownIds = stored.mapTo(HashSet()) { it.id }
+        val ids = _downloaded.value
+        if (ids.all { it in knownIds }) return stored
+        val fallbackById = (_favorites.value + _history.value).associateBy { it.id }
+        val recovered = ids.filterNot { it in knownIds }.mapNotNull { fallbackById[it] }
+        return stored + recovered
+    }
+
+    private fun readDownloadedPlaylists(): List<DownloadedPlaylist> =
+        records("downloaded_playlists").mapNotNull { f ->
+            if (f.size < 2) null
+            else DownloadedPlaylist(
+                id = f[0],
+                name = f[1],
+                author = f.getOrNull(2)?.ifBlank { null },
+                thumbnail = f.getOrNull(3)?.ifBlank { null },
+                songIds = f.getOrNull(4).orEmpty().split(LIST).filter { it.isNotBlank() },
+            )
+        }
+
+    private fun encodeDownloadedPlaylists(list: List<DownloadedPlaylist>): String? =
+        list.takeIf { it.isNotEmpty() }?.joinToString(RECORD.toString()) { pl ->
+            listOf(pl.id, pl.name, pl.author.orEmpty(), pl.thumbnail.orEmpty(), pl.songIds.joinToString(LIST.toString()))
+                .joinToString(FIELD.toString())
+        }
 
     // User Playlists
 
@@ -412,6 +547,11 @@ object DesktopPrefs {
         }
         _artists.value = readArtists()
         _history.value = decodeSongs(records("history"))
+        _downloaded.value = records("downloaded_songs").flatten().toSet()
+        _downloadedPaths.value = readDownloadedPaths()
+        _downloadedSongs.value = readDownloadedSongs()
+        _downloadedPlaylists.value = readDownloadedPlaylists()
+        _playlists.value = readPlaylists()
         _searchHistory.value = readSearchHistory()
         _pins.value = readPins()
         _sidebar.value = readSidebar()

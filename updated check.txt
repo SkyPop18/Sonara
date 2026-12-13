@@ -25,3 +25,14 @@ d:\Sonara\README.md
 d:\Sonara\.gitignore
 d:\Sonara\gradle.properties
 d:\Sonara\desktop\gradle.properties
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\data\DesktopPrefs.kt
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\player\SongDownloader.kt
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\ui\Navigation.kt
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\ui\shell\Sidebar.kt
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\ui\library\DownloadedScreen.kt
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\ui\library\LibraryCollections.kt
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\ui\library\LibraryScreens.kt
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\ui\SongMenu.kt
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\ui\pages\DetailPages.kt
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\ui\Items.kt
+d:\Sonara\desktop\app\src\test\kotlin\com\ozyern\exhale\desktop\player\SongDownloaderAndSectionTest.kt

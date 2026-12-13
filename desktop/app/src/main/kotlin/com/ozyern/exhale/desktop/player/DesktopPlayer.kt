@@ -866,7 +866,7 @@ class DesktopPlayer(private val scope: CoroutineScope) : AutoCloseable {
                             configureDeck(deck, latest, gainDb)
                             incomingStream = stream
                             incomingMpv = deck
-                            deck.load(OpenFlac.fastUrl(stream.url), stream.headers, lossless = stream.lossless, paused = true)
+                            deck.load(playbackUrl(stream), stream.headers, lossless = stream.lossless, paused = true)
                         }.onFailure {
                             if (it !is CancellationException && incomingSongId == expectedId) {
                                 incomingSongId = null
@@ -1092,10 +1092,20 @@ class DesktopPlayer(private val scope: CoroutineScope) : AutoCloseable {
      * seconds to find a copy before the song starts on the best YouTube has. A search still running
      * then carries on, and its answer is ready the next time the song plays.
      */
+    private fun playbackUrl(stream: ResolvedStream): String =
+        if (stream.sourceLabel == "Downloaded") stream.url else OpenFlac.fastUrl(stream.url)
+
     private suspend fun chooseStream(song: SongItem): Result<ResolvedStream> = coroutineScope {
+        val localDownload = SongDownloader.resolvedLocalStream(song)
+        if (localDownload != null && (!AppSettings.current.preferLossless || localDownload.lossless)) {
+            return@coroutineScope Result.success(localDownload)
+        }
         val lookup = if (AppSettings.current.preferLossless) LosslessLibrary.lookup(song) else null
         val youtube = async { StreamResolver.resolve(song.id) }
-        if (lookup == null) return@coroutineScope youtube.await()
+        if (lookup == null) {
+            val yt = youtube.await()
+            return@coroutineScope if (yt.isSuccess) yt else (localDownload?.let { Result.success(it) } ?: yt)
+        }
 
         val flac = withTimeoutOrNull(FastLosslessGraceMs) {
             select<ResolvedStream?> {
@@ -1120,8 +1130,10 @@ class DesktopPlayer(private val scope: CoroutineScope) : AutoCloseable {
             }
             return@coroutineScope fromYouTube
         }
-        // YouTube has nothing to play: a copy that turns up late is still better than no song at all.
-        withTimeoutOrNull(LosslessLookupMs) { lookup.await() }?.let { Result.success(it) } ?: fromYouTube
+        // YouTube has nothing to play: check late lossless or offline downloaded file.
+        withTimeoutOrNull(LosslessLookupMs) { lookup.await() }?.let { Result.success(it) }
+            ?: localDownload?.let { Result.success(it) }
+            ?: fromYouTube
     }
 
     /** Starts [index] of [queue]. With shuffle on, everything after the chosen song is shuffled. */
@@ -1370,6 +1382,11 @@ class DesktopPlayer(private val scope: CoroutineScope) : AutoCloseable {
 
                     normalizationDb = stream.loudnessDb?.let { (-it).coerceIn(-20.0, 0.0) } ?: 0.0
                     val isHiRes = stream.lossless && ((stream.sampleRate ?: 0) > 48_000 || (stream.bitDepth ?: 0) > 16 || stream.describe().contains("HI_RES", true))
+                    val streamSourceLabel = when {
+                        stream.sourceLabel == "Downloaded" -> "Downloaded"
+                        stream.lossless -> "Sabrina's Basement"
+                        else -> stream.sourceLabel
+                    }
                     _state.update {
                         it.copy(
                             streamInfo = stream.describe(),
@@ -1377,24 +1394,25 @@ class DesktopPlayer(private val scope: CoroutineScope) : AutoCloseable {
                             isHiRes = isHiRes,
                             bitDepth = stream.bitDepth,
                             sampleRate = stream.sampleRate,
-                            sourceLabel = if (stream.lossless) "Sabrina's Basement" else stream.sourceLabel,
+                            sourceLabel = streamSourceLabel,
                         )
                     }
                     DesktopPrefs.recordPlayed(song)
                     loadedSongId = song.id
-                    playingFromLibrary = stream.sourceLabel != null
+                    playingFromLibrary = stream.sourceLabel != null && stream.sourceLabel != "Downloaded"
                     playingLossless = stream.lossless
                     LosslessLibrary.announce(song.id.takeIf { playingFromLibrary })
                     applyVolume()
+                    val playUrl = playbackUrl(stream)
                     playingOriginalUrl = stream.url
                     if (useAutomix) {
                         activeEngineIsAutomix = true
-                        val desktopStream = stream.copy(url = OpenFlac.fastUrl(stream.url)).toDesktopStream(song.id)
+                        val desktopStream = stream.copy(url = playUrl).toDesktopStream(song.id)
                         val startMs = ((startAt ?: 0.0) * 1000.0).roundToLong().coerceAtLeast(0L)
                         automixEngine.select(song, desktopStream, startMs, autoPlay = true)
                     } else {
                         activeEngineIsAutomix = false
-                        mpv.load(OpenFlac.fastUrl(stream.url), stream.headers, startAt?.takeIf { it > 1.0 }, lossless = stream.lossless)
+                        mpv.load(playUrl, stream.headers, startAt?.takeIf { it > 1.0 }, lossless = stream.lossless)
                     }
                     persistQueue()
                     prefetchNext(index)
@@ -1584,7 +1602,7 @@ class DesktopPlayer(private val scope: CoroutineScope) : AutoCloseable {
                 val stream = direct ?: chooseStream(next).getOrNull() ?: return@launch
                 ensureActive()
                 upcomingStreamMeta[next.id] = stream
-                val desktopStream = stream.copy(url = OpenFlac.fastUrl(stream.url)).toDesktopStream(next.id)
+                val desktopStream = stream.copy(url = playbackUrl(stream)).toDesktopStream(next.id)
                 automixEngine.prepareNext(next, desktopStream)
             }
             return
@@ -1601,6 +1619,11 @@ class DesktopPlayer(private val scope: CoroutineScope) : AutoCloseable {
      * behind it; albums, playlists and artists start from the queue YouTube hands back.
      */
     fun playItem(item: YTItem) {
+        if (item is PlaylistItem && item.id.startsWith("local:")) {
+            val localSongs = DesktopPrefs.playlistSongs(item.id)
+            if (localSongs.isNotEmpty()) play(localSongs, 0)
+            return
+        }
         val endpoint = when (item) {
             is SongItem -> item.endpoint ?: WatchEndpoint(videoId = item.id)
             is AlbumItem -> WatchEndpoint(playlistId = item.playlistId)
@@ -1627,6 +1650,13 @@ class DesktopPlayer(private val scope: CoroutineScope) : AutoCloseable {
                 }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
+                    if (item is PlaylistItem) {
+                        val offline = DesktopPrefs.downloadedPlaylistSongs(item.id)
+                        if (offline.isNotEmpty()) {
+                            play(offline, 0)
+                            return@onFailure
+                        }
+                    }
                     if (item !is SongItem) _state.update { it.copy(error = error.message ?: "Couldn't start ${item.title}") }
                 }
         }

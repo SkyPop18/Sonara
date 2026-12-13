@@ -52,6 +52,7 @@ import com.ozyern.exhale.desktop.ui.playNow
 import com.ozyern.exhale.desktop.ui.rememberItemOpener
 import com.ozyern.exhale.innertube.YouTube
 import com.ozyern.exhale.innertube.models.AlbumItem
+import com.ozyern.exhale.innertube.models.Artist
 import com.ozyern.exhale.innertube.models.ArtistItem
 import com.ozyern.exhale.innertube.models.PlaylistItem
 import com.ozyern.exhale.innertube.models.SongItem
@@ -74,6 +75,7 @@ enum class LibrarySection(val title: String) {
     Albums("Albums"),
     Songs("Songs"),
     MusicVideos("Music Videos"),
+    Downloaded("Downloaded"),
     AllPlaylists("All Playlists"),
     Favorites("Favorite Songs"),
 }
@@ -110,15 +112,18 @@ object AccountLibrary {
 fun LibrarySectionScreen(section: LibrarySection, feed: HomeFeed, player: DesktopPlayer, state: PlayerState, insets: ChromeInsets) {
     // New is laid out like the Music app's, not as a library grid.
     if (section == LibrarySection.New) return NewScreen(feed, player, state, insets)
+    if (section == LibrarySection.Downloaded) return DownloadedScreen(player, state, insets)
     val favorites by DesktopPrefs.favorites.collectAsState()
     val picked by DesktopPrefs.artists.collectAsState()
+    val localPlaylists by DesktopPrefs.playlists.collectAsState()
+    val downloadedPlaylists by DesktopPrefs.downloadedPlaylists.collectAsState()
     val account by AccountSession.account.collectAsState()
     val open = rememberItemOpener(player)
     val navigator = LocalNavigator.current
 
     val remote by produceState<List<YTItem>?>(null, section, account) {
         value = when (section) {
-            LibrarySection.New -> withContext(Dispatchers.IO) { YouTube.newReleaseAlbums().getOrNull().orEmpty() }
+            LibrarySection.New, LibrarySection.Downloaded -> emptyList()
             LibrarySection.Songs, LibrarySection.MusicVideos, LibrarySection.Favorites, LibrarySection.RecentlyAdded -> AccountLibrary.load("songs")
             LibrarySection.Albums -> AccountLibrary.load("FEmusic_liked_albums")
             LibrarySection.Artists -> AccountLibrary.load("FEmusic_library_corpus_artists")
@@ -137,7 +142,7 @@ fun LibrarySectionScreen(section: LibrarySection, feed: HomeFeed, player: Deskto
             else -> emptyList()
         }
     }
-    val cards: List<YTItem> = remember(section, favorites, picked, remote) {
+    val cards: List<YTItem> = remember(section, favorites, picked, remote, downloadedPlaylists, localPlaylists) {
         when (section) {
             LibrarySection.New -> remote.orEmpty()
             LibrarySection.Albums -> {
@@ -152,7 +157,34 @@ fun LibrarySectionScreen(section: LibrarySection, feed: HomeFeed, player: Deskto
                     .map { ArtistItem(id = it.id!!, title = it.name, thumbnail = null, shuffleEndpoint = null, radioEndpoint = null) }
                 (chosen + remote.orEmpty().filterIsInstance<ArtistItem>() + fromFavorites).distinctBy { it.id }
             }
-            LibrarySection.AllPlaylists -> remote.orEmpty().filterIsInstance<PlaylistItem>().filter { it.id.isNotBlank() }
+            LibrarySection.AllPlaylists -> {
+                val yt = remote.orEmpty().filterIsInstance<PlaylistItem>().filter { it.id.isNotBlank() }
+                val dl = downloadedPlaylists.map { pl ->
+                    PlaylistItem(
+                        id = pl.id,
+                        title = pl.name,
+                        author = pl.author?.let { Artist(name = it, id = null) },
+                        songCountText = "${pl.songIds.size} ${if (pl.songIds.size == 1) "song" else "songs"}",
+                        thumbnail = pl.thumbnail,
+                        playEndpoint = null,
+                        shuffleEndpoint = null,
+                        radioEndpoint = null,
+                    )
+                }
+                val local = localPlaylists.map { pl ->
+                    PlaylistItem(
+                        id = pl.id,
+                        title = pl.name,
+                        author = null,
+                        songCountText = "${pl.songIds.size} ${if (pl.songIds.size == 1) "song" else "songs"}",
+                        thumbnail = pl.thumbnail,
+                        playEndpoint = null,
+                        shuffleEndpoint = null,
+                        radioEndpoint = null,
+                    )
+                }
+                (yt + dl + local).distinctBy { it.id }
+            }
             else -> emptyList()
         }
     }

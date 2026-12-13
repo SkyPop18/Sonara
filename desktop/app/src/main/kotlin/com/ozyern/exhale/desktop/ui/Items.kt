@@ -75,13 +75,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.ozyern.exhale.desktop.data.DesktopPrefs
 import com.ozyern.exhale.desktop.data.LocalSettings
+import com.ozyern.exhale.desktop.data.Pin
+import com.ozyern.exhale.desktop.data.ShareLinks
+import com.ozyern.exhale.desktop.player.SongDownloader
 import com.ozyern.exhale.desktop.ui.glass.glassPlate
+import com.ozyern.exhale.innertube.YouTube
 import com.ozyern.exhale.innertube.models.AlbumItem
 import com.ozyern.exhale.innertube.models.ArtistItem
 import com.ozyern.exhale.innertube.models.PlaylistItem
 import com.ozyern.exhale.innertube.models.SongItem
 import com.ozyern.exhale.innertube.models.YTItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.collectAsState
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 
 /** Seconds for each equalizer bar to rise and fall. */
 private val EqualizerPeriods = floatArrayOf(1.04f, 0.76f, 1.22f)
@@ -105,26 +116,22 @@ fun YTItem.subtitle(): String? = when (this) {
 
 val LocalDesktopPlayer = staticCompositionLocalOf<DesktopPlayer?> { null }
 
-/** Wraps a song card or row so right-clicking anywhere on it opens [SongActionsMenu] at the cursor. */
+/** Wraps a card or row with right-click coordinates and toggles [expanded]. */
 @Composable
-fun SongContextMenuBox(
-    song: SongItem?,
+private fun SecondaryClickArea(
+    key: Any,
     modifier: Modifier = Modifier,
-    player: DesktopPlayer? = LocalDesktopPlayer.current,
+    menuContent: @Composable (expanded: Boolean, offset: DpOffset, onDismiss: () -> Unit) -> Unit,
     content: @Composable () -> Unit,
 ) {
-    if (song == null || player == null) {
-        Box(modifier) { content() }
-        return
-    }
-    var menuOpen by remember(song.id) { mutableStateOf(false) }
-    var clickOffset by remember(song.id) { mutableStateOf(DpOffset.Zero) }
+    var menuOpen by remember(key) { mutableStateOf(false) }
+    var clickOffset by remember(key) { mutableStateOf(DpOffset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
     Box(
         modifier
             .onSizeChanged { boxSize = it }
-            .pointerInput(song.id) {
+            .pointerInput(key) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -143,8 +150,125 @@ fun SongContextMenuBox(
             },
     ) {
         content()
-        SongActionsMenu(song, player, expanded = menuOpen, onDismiss = { menuOpen = false }, offset = clickOffset)
+        menuContent(menuOpen, clickOffset) { menuOpen = false }
     }
+}
+
+/** Wraps a song card or row so right-clicking anywhere on it opens [SongActionsMenu] at the cursor. */
+@Composable
+fun SongContextMenuBox(
+    song: SongItem?,
+    modifier: Modifier = Modifier,
+    player: DesktopPlayer? = LocalDesktopPlayer.current,
+    content: @Composable () -> Unit,
+) {
+    if (song == null || player == null) {
+        Box(modifier) { content() }
+        return
+    }
+    SecondaryClickArea(
+        key = song.id,
+        modifier = modifier,
+        menuContent = { expanded, offset, dismiss ->
+            SongActionsMenu(song, player, expanded = expanded, onDismiss = dismiss, offset = offset)
+        },
+        content = content,
+    )
+}
+
+@Composable
+private fun ItemContextMenuBox(
+    item: YTItem,
+    modifier: Modifier = Modifier,
+    player: DesktopPlayer? = LocalDesktopPlayer.current,
+    content: @Composable () -> Unit,
+) {
+    if (item is SongItem) {
+        SongContextMenuBox(song = item, modifier = modifier, player = player, content = content)
+        return
+    }
+    if (player == null || (item !is PlaylistItem && item !is AlbumItem)) {
+        Box(modifier) { content() }
+        return
+    }
+    val scope = rememberCoroutineScope()
+    val downloadedPlaylists by DesktopPrefs.downloadedPlaylists.collectAsState()
+    val playlistDownloads by SongDownloader.playlistDownloads.collectAsState()
+    val pins by DesktopPrefs.pins.collectAsState()
+
+    SecondaryClickArea(
+        key = item.id,
+        modifier = modifier,
+        menuContent = { expanded, offset, dismiss ->
+            MacMenu(expanded = expanded, onDismiss = dismiss, offset = offset) {
+                MacMenuRow(OptionsIcons.Play, "Play") {
+                    player.playNow(item)
+                    dismiss()
+                }
+                if (item is PlaylistItem) {
+                    val isDownloading = item.id in playlistDownloads
+                    val isDownloaded = downloadedPlaylists.any { it.id == item.id }
+                    MacMenuRow(
+                        OptionsIcons.Download,
+                        when {
+                            isDownloading -> "Cancel download"
+                            isDownloaded -> "Remove download"
+                            else -> "Download playlist"
+                        },
+                    ) {
+                        when {
+                            isDownloading -> SongDownloader.cancelPlaylistDownload(item.id)
+                            isDownloaded -> SongDownloader.removePlaylistDownload(item.id)
+                            else -> SongDownloader.downloadPlaylist(item.id, item.title, item.author?.name, item.thumbnail)
+                        }
+                        dismiss()
+                    }
+                    val pinned = pins.any { it.id == item.id }
+                    MacMenuRow(OptionsIcons.Pin, if (pinned) "Unpin" else "Pin") {
+                        DesktopPrefs.togglePin(Pin(Pin.Kind.Playlist, item.id, item.title, item.author?.name, item.thumbnail))
+                        dismiss()
+                    }
+                    if (!item.id.startsWith("local:")) {
+                        MacMenuRow(OptionsIcons.ShareNodes, "Copy link") {
+                            runCatching {
+                                Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(ShareLinks.playlist(item.id)), null)
+                            }
+                            AppToast.show("Link copied to clipboard")
+                            dismiss()
+                        }
+                    }
+                } else if (item is AlbumItem) {
+                    MacMenuRow(OptionsIcons.Download, "Download album") {
+                        AppToast.show("Loading album \"${item.title}\"...")
+                        scope.launch(Dispatchers.IO) {
+                            val albumSongs = YouTube.album(item.browseId).getOrNull()?.songs.orEmpty()
+                            if (albumSongs.isNotEmpty()) {
+                                SongDownloader.downloadSongs(albumSongs, item.title)
+                            } else {
+                                AppToast.show("Couldn't load tracks for \"${item.title}\"")
+                            }
+                        }
+                        dismiss()
+                    }
+                    val pinned = pins.any { it.id == item.browseId }
+                    MacMenuRow(OptionsIcons.Pin, if (pinned) "Unpin" else "Pin") {
+                        DesktopPrefs.togglePin(Pin(Pin.Kind.Album, item.browseId, item.title, item.artists?.joinToString { it.name }, item.thumbnail))
+                        dismiss()
+                    }
+                    item.playlistId.takeIf { it.isNotBlank() }?.let { pid ->
+                        MacMenuRow(OptionsIcons.ShareNodes, "Copy link") {
+                            runCatching {
+                                Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(ShareLinks.album(pid)), null)
+                            }
+                            AppToast.show("Link copied to clipboard")
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        },
+        content = content,
+    )
 }
 
 /** Press squish + hover lift shared by every card, as springs so an interrupted press never snaps. */
@@ -190,7 +314,7 @@ fun ItemCard(
     // page they open shows first, so the cover in flight is already in memory.
     val artPx = if (flies) 544 else thumbnailSizeFor(cardSize.value * LocalDensity.current.density)
 
-    SongContextMenuBox(song = item as? SongItem) {
+    ItemContextMenuBox(item = item) {
     Column(
         modifier = Modifier
             .width(cardSize)
@@ -589,7 +713,18 @@ fun SongRow(song: SongItem, isActive: Boolean, onClick: () -> Unit, player: Desk
                 modifier = Modifier.weight(0.6f).padding(horizontal = 16.dp),
             )
         }
+        val downloaded by DesktopPrefs.downloaded.collectAsState()
+        if (song.id in downloaded) {
+            Spacer(Modifier.width(10.dp))
+            Icon(
+                OptionsIcons.Download,
+                contentDescription = "Downloaded",
+                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                modifier = Modifier.size(13.dp),
+            )
+        }
         song.duration?.let {
+            Spacer(Modifier.width(12.dp))
             Text(formatTime(it.toDouble()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (activePlayer != null) {

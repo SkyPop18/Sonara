@@ -258,14 +258,29 @@ fun SongActionsMenu(
 
                 MenuDivider()
 
-                val downloadLabel = when {
-                    isDownloading -> "Downloading…"
-                    isDownloaded -> "Downloaded"
-                    else -> "Download"
-                }
-                MacMenuRow(OptionsIcons.Download, downloadLabel) {
-                    SongDownloader.download(song)
-                    onDismiss()
+                when {
+                    isDownloading -> {
+                        MacMenuRow(OptionsIcons.Download, "Cancel download") {
+                            SongDownloader.cancelDownload(song.id)
+                            onDismiss()
+                        }
+                    }
+                    isDownloaded -> {
+                        MacMenuRow(OptionsIcons.Download, "Remove download") {
+                            SongDownloader.removeDownload(song)
+                            onDismiss()
+                        }
+                        MacMenuRow(NavIcons.Folder, "Show in folder") {
+                            SongDownloader.revealSongFile(song)
+                            onDismiss()
+                        }
+                    }
+                    else -> {
+                        MacMenuRow(OptionsIcons.Download, "Download") {
+                            SongDownloader.download(song)
+                            onDismiss()
+                        }
+                    }
                 }
                 MacMenuRow(OptionsIcons.RadioBox, "Start radio") {
                     player.startRadio(song)
@@ -380,9 +395,16 @@ internal fun MacMenuRow(
     }
 }
 
+data class CollectionDownloadAction(
+    val isDownloaded: Boolean,
+    val isDownloading: Boolean,
+    val progressText: String? = null,
+    val onClick: () -> Unit,
+)
+
 /**
  * The ⋯ on an album or playlist page: Play next / Shuffle / Share across the top,
- * plus Add to queue, Start Automix, Pin, and its artist.
+ * plus Add to queue, Download, Start Automix, Pin, and its artist.
  */
 @Composable
 fun CollectionActionsMenu(
@@ -393,6 +415,7 @@ fun CollectionActionsMenu(
     player: DesktopPlayer,
     expanded: Boolean,
     onDismiss: () -> Unit,
+    download: CollectionDownloadAction? = null,
 ) {
     val nav = LocalNavigator.current
     val canPlay = songs.isNotEmpty()
@@ -431,6 +454,26 @@ fun CollectionActionsMenu(
                         AppSettings.update { it.copy(automix = true, autoplay = true) }
                         player.play(songs.shuffled(), 0)
                         AppToast.show("Automix started")
+                        onDismiss()
+                    }
+                } else {
+                    null
+                },
+                if (download != null) {
+                    OptionsItem(
+                        OptionsIcons.Download,
+                        when {
+                            download.isDownloading -> download.progressText ?: "Downloading…"
+                            download.isDownloaded -> "Remove download"
+                            else -> "Download"
+                        },
+                        when {
+                            download.isDownloading -> "Tap to cancel download"
+                            download.isDownloaded -> "Remove from Downloads"
+                            else -> "Save songs for offline playback"
+                        },
+                    ) {
+                        download.onClick()
                         onDismiss()
                     }
                 } else {

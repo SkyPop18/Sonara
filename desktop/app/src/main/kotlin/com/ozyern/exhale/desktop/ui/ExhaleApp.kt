@@ -126,6 +126,7 @@ import com.ozyern.exhale.desktop.ui.onboarding.OnboardingScreen
 import com.ozyern.exhale.desktop.ui.pages.AlbumScreen
 import com.ozyern.exhale.desktop.ui.pages.ArtistItemsScreen
 import com.ozyern.exhale.desktop.ui.pages.ArtistScreen
+import com.ozyern.exhale.desktop.ui.pages.DownloadedPlaylistScreen
 import com.ozyern.exhale.desktop.ui.pages.FlacReleaseScreen
 import com.ozyern.exhale.desktop.ui.pages.FlacScreen
 import com.ozyern.exhale.desktop.ui.pages.PlaylistScreen
@@ -245,6 +246,7 @@ private sealed class Route(val key: String) {
     data class Artist(val browseId: String, val name: String?, val thumbnail: String?) : Route("artist:$browseId")
     data class Album(val browseId: String, val title: String?, val thumbnail: String?, val shared: String?) : Route("album:$browseId")
     data class Playlist(val playlistId: String, val title: String?, val thumbnail: String?, val shared: String?) : Route("playlist:$playlistId")
+    data class DownloadedPlaylist(val playlistId: String, val title: String?, val thumbnail: String?, val shared: String?) : Route("downloaded-playlist:$playlistId")
     data class ArtistItems(val browseId: String, val params: String?, val title: String) : Route("artist-items:$browseId:$params")
     data object SoundChem : Route("sound-chem")
     /** A page behind one of the sidebar's library rows: New, Radio, Songs, Albums, All Playlists… */
@@ -468,6 +470,10 @@ fun ExhaleApp(player: DesktopPlayer) {
             openPlaylist = { id, title, thumbnail ->
                 playerOpen = false
                 push(Route.Playlist(id, title, thumbnail, SharedArt.take()))
+            },
+            openDownloadedPlaylist = { id, title, thumbnail ->
+                playerOpen = false
+                push(Route.DownloadedPlaylist(id, title, thumbnail, SharedArt.take()))
             },
             openArtistItems = { endpoint, title -> push(Route.ArtistItems(endpoint.browseId, endpoint.params, title)) },
             openSoundChem = {
@@ -797,6 +803,7 @@ fun ExhaleApp(player: DesktopPlayer) {
                             is Route.Artist -> ArtistScreen(current.browseId, current.name, current.thumbnail, player, state, insets, onBack = { pop() })
                             is Route.Album -> AlbumScreen(current.browseId, current.title, current.thumbnail, current.shared, player, state, insets, onBack = { pop() })
                             is Route.Playlist -> PlaylistScreen(current.playlistId, current.title, current.thumbnail, current.shared, player, state, insets, onBack = { pop() })
+                            is Route.DownloadedPlaylist -> DownloadedPlaylistScreen(current.playlistId, current.title, current.thumbnail, current.shared, player, state, insets, onBack = { pop() })
                             is Route.ArtistItems -> ArtistItemsScreen(current.browseId, current.params, current.title, player, state, insets, onBack = { pop() })
                             is Route.Collection -> LibrarySectionScreen(current.section, home, player, state, insets)
                             Route.SoundChem -> SoundChemScreen(player, state, insets, onBack = if (stack.size > 1) ({ pop() }) else null)
