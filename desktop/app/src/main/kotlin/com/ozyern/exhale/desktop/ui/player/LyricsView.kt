@@ -7,6 +7,7 @@
 package com.ozyern.exhale.desktop.ui.player
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -67,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +85,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -108,6 +111,7 @@ import com.ozyern.exhale.desktop.player.AudioEffects
 import com.ozyern.exhale.desktop.player.PlayerState
 import com.ozyern.exhale.desktop.ui.NavIcons
 import com.ozyern.exhale.desktop.ui.TransportIcons
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -116,6 +120,10 @@ import kotlin.math.roundToInt
 
 /** How far ahead of the audio the highlight runs, to cover the time it takes to draw and be seen. */
 private const val WordLeadMs = 120L
+
+/** Smooth vertical auto-scroll curve matching mobile Sonara: fast ease-out with a soft landing. */
+private val LyricsScrollEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private const val LyricsScrollDurationMs = 450
 
 /** Text size multiplier for the lyrics under it — full-screen lyrics set it large. */
 private val LocalLyricsScale = compositionLocalOf { 1f }
@@ -566,7 +574,7 @@ private fun StarCrawlLyricsView(
                     when {
                         line.text.isBlank() -> BreathingDots(active)
                         active && line.words.isNotEmpty() && !settings.lyricsRomanizeAsMain ->
-                            WordLine(line.words, position.value + WordLeadMs, letterByLetter = false, centered = true)
+                            WordLine(line.words, position, WordLeadMs, letterByLetter = false, centered = true)
                         else -> Text(
                             main,
                             style = lyricStyle().copy(
@@ -647,6 +655,18 @@ private fun SyncedLyricsView(
 
     // Each line's measured height, and the source label's in the last slot.
     val heights = remember(lines) { mutableStateListOf(*Array(lines.size + 1) { 0 }) }
+    val ready by remember(lines) { derivedStateOf { heights.all { it > 0 } } }
+    val tops by remember(lines, gap) {
+        derivedStateOf {
+            FloatArray(heights.size).also { out ->
+                var running = 0f
+                for (i in heights.indices) {
+                    out[i] = running
+                    running += heights[i] + gap
+                }
+            }
+        }
+    }
     var userOffset by remember(lines) { mutableFloatStateOf(0f) }
     var scrolls by remember(lines) { mutableIntStateOf(0) }
     val scrollable = rememberScrollableState { delta ->
@@ -676,16 +696,98 @@ private fun SyncedLyricsView(
             .hoverable(interaction)
             .scrollable(scrollable, Orientation.Vertical),
     ) {
-        val anchorPx = constraints.maxHeight * anchor
+        val viewportHeight = constraints.maxHeight.toFloat()
+        val anchorPx = viewportHeight * anchor
         val focus = if (settings.lyricsAutoScroll) current.coerceAtLeast(0) else 0
-        val ready = heights.all { it > 0 }
-        val tops = FloatArray(heights.size)
-        var running = 0f
-        for (i in heights.indices) {
-            tops[i] = running
-            running += heights[i] + gap
+        val currentTops = tops
+        val targetBase = anchorPx - currentTops[focus.coerceIn(0, currentTops.lastIndex)]
+        val baseY = remember(lines) { Animatable(0f) }
+
+        val latestReady by rememberUpdatedState(ready)
+        val latestFocus by rememberUpdatedState(focus)
+        val latestAnchorPx by rememberUpdatedState(anchorPx)
+        val latestViewport by rememberUpdatedState(viewportHeight)
+        val latestTargetBase by rememberUpdatedState(targetBase)
+        val latestReducedMotion by rememberUpdatedState(settings.reducedMotion)
+
+        LaunchedEffect(lines) {
+            var placed = false
+            var prevFocus = -1
+            var prevAnchorPx = Float.NaN
+            var prevTargetBase = Float.NaN
+            var scrollJob: Job? = null
+            var animStartNanos = 0L
+
+            data class ScrollTarget(
+                val ready: Boolean,
+                val focus: Int,
+                val anchorPx: Float,
+                val target: Float,
+                val reduced: Boolean,
+            )
+
+            snapshotFlow {
+                ScrollTarget(latestReady, latestFocus, latestAnchorPx, latestTargetBase, latestReducedMotion)
+            }.collect { st ->
+                if (!st.ready) return@collect
+                if (!placed) {
+                    scrollJob?.cancel()
+                    baseY.snapTo(st.target)
+                    placed = true
+                    prevFocus = st.focus
+                    prevAnchorPx = st.anchorPx
+                    prevTargetBase = st.target
+                    return@collect
+                }
+                if (st.reduced) {
+                    scrollJob?.cancel()
+                    baseY.snapTo(st.target)
+                    prevFocus = st.focus
+                    prevAnchorPx = st.anchorPx
+                    prevTargetBase = st.target
+                    return@collect
+                }
+                val focusChanged = st.focus != prevFocus
+                val jumpLines = abs(st.focus - prevFocus)
+                val jumpDist = abs(st.target - baseY.value)
+                if (focusChanged) {
+                    prevFocus = st.focus
+                    prevAnchorPx = st.anchorPx
+                    prevTargetBase = st.target
+                    scrollJob?.cancel()
+                    if (jumpLines > 10 || jumpDist > latestViewport * 1.8f) {
+                        baseY.snapTo(st.target)
+                    } else {
+                        animStartNanos = System.nanoTime()
+                        scrollJob = launch {
+                            baseY.animateTo(
+                                targetValue = st.target,
+                                animationSpec = tween(durationMillis = LyricsScrollDurationMs, easing = LyricsScrollEasing),
+                            )
+                        }
+                    }
+                } else if (abs(st.target - prevTargetBase) > 0.5f) {
+                    val resized = abs(st.anchorPx - prevAnchorPx) > 0.5f
+                    prevAnchorPx = st.anchorPx
+                    prevTargetBase = st.target
+                    if (!resized && scrollJob?.isActive == true) {
+                        // Minor height adjustment mid-scroll (e.g. FlowRow line wrap): refine remaining flight smoothly without restarting.
+                        val elapsedMs = ((System.nanoTime() - animStartNanos) / 1_000_000L).toInt().coerceAtLeast(0)
+                        val remainingMs = (LyricsScrollDurationMs - elapsedMs).coerceIn(120, LyricsScrollDurationMs)
+                        scrollJob?.cancel()
+                        scrollJob = launch {
+                            baseY.animateTo(
+                                targetValue = st.target,
+                                animationSpec = tween(durationMillis = remainingMs, easing = LyricsScrollEasing),
+                            )
+                        }
+                    } else if (resized || scrollJob?.isActive != true) {
+                        scrollJob?.cancel()
+                        baseY.snapTo(st.target)
+                    }
+                }
+            }
         }
-        val base = anchorPx - tops[focus.coerceIn(0, heights.lastIndex)]
 
         lines.forEachIndexed { index, line ->
             key(index) {
@@ -710,20 +812,21 @@ private fun SyncedLyricsView(
                     duetRight -> Alignment.End
                     else -> Alignment.Start
                 }
+                val itemTop = currentTops[index]
                 LyricLineItem(
                     index = index,
                     focus = focus,
                     active = active,
-                    target = base + tops[index],
+                    top = itemTop,
                     ready = ready,
-                    scroll = { userOffset },
+                    scroll = { baseY.value + userOffset },
                     sharp = hovered,
                     centered = centered,
                     rightAligned = duetRight,
                     styleMode = settings.lyricsStyle,
                     onMeasured = { heights[index] = it },
                     onClick = { onSeek(line.timeMs / 1000.0) },
-                    viewport = constraints.maxHeight.toFloat(),
+                    viewport = viewportHeight,
                 ) {
                     Column(horizontalAlignment = hAlign) {
                         if (dotsBefore) {
@@ -733,7 +836,7 @@ private fun SyncedLyricsView(
                         when {
                             line.text.isBlank() -> BreathingDots(active)
                             wordAnimated && active && line.words.isNotEmpty() && !(settings.lyricsRomanizeAsMain && hasRom) ->
-                                WordLine(line.words, position.value + WordLeadMs, letterByLetter = letterSweep, rightAligned = duetRight)
+                                WordLine(line.words, position, WordLeadMs, letterByLetter = letterSweep, rightAligned = duetRight)
                             else -> {
                                 val lineAlpha = when {
                                     active -> 1f
@@ -789,14 +892,14 @@ private fun SyncedLyricsView(
                 index = lines.size,
                 focus = focus,
                 active = false,
-                target = base + tops[lines.size],
+                top = currentTops[lines.size],
                 ready = ready,
-                scroll = { userOffset },
+                scroll = { baseY.value + userOffset },
                 sharp = true,
                 centered = centered,
                 onMeasured = { heights[lines.size] = it },
                 onClick = null,
-                viewport = constraints.maxHeight.toFloat(),
+                viewport = viewportHeight,
             ) { SourceLabel(if (lyrics.wordLevel) "${lyrics.source} · word synced" else lyrics.source) }
         }
 
@@ -857,7 +960,7 @@ private fun LyricLineItem(
     index: Int,
     focus: Int,
     active: Boolean,
-    target: Float,
+    top: Float,
     ready: Boolean,
     scroll: () -> Float,
     sharp: Boolean,
@@ -870,19 +973,6 @@ private fun LyricLineItem(
     content: @Composable () -> Unit,
 ) {
     val settings = LocalSettings.current
-    val y = remember { Animatable(target) }
-    val settled = remember { booleanArrayOf(false) }
-    LaunchedEffect(target, ready) {
-        if (!ready || !settled[0] || settings.reducedMotion) {
-            y.snapTo(target)
-            if (ready) settled[0] = true
-            return@LaunchedEffect
-        }
-        val lag = (index - focus + 1).coerceIn(0, 12)
-        delay(lag * 34L)
-        y.animateTo(target, spring(dampingRatio = 0.86f, stiffness = 120f))
-    }
-
     val distance = abs(index - focus)
     val lineAlpha by animateFloatAsState(
         when {
@@ -923,10 +1013,19 @@ private fun LyricLineItem(
     Box(
         Modifier
             .fillMaxWidth()
-            .offset { IntOffset(0, (y.value + scroll()).roundToInt()) }
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {
+                    val yPos = top + scroll()
+                    val yInt = yPos.roundToInt()
+                    placeable.placeRelativeWithLayer(0, yInt) {
+                        translationY = yPos - yInt
+                    }
+                }
+            }
             .drawWithContent {
-                val top = y.value + scroll()
-                if (top + size.height < -400f || top > viewport + 400f) return@drawWithContent
+                val yTop = top + scroll()
+                if (!ready || yTop + size.height < -400f || yTop > viewport + 400f) return@drawWithContent
                 drawContent()
             }
             .onSizeChanged { onMeasured(it.height) }
@@ -956,11 +1055,13 @@ private fun LyricLineItem(
 @Composable
 private fun WordLine(
     words: List<LyricWord>,
-    positionMs: Long,
+    position: State<Long>,
+    leadMs: Long,
     letterByLetter: Boolean = false,
     rightAligned: Boolean = false,
     centered: Boolean = LocalSettings.current.lyricsAlign == "CENTER",
 ) {
+    val positionMs = position.value + leadMs
     val main = words.filter { !it.isBackground }
     val background = words.filter { it.isBackground }
     val size = LocalSettings.current.lyricsTextSize * LocalLyricsScale.current

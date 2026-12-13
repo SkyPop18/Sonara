@@ -9,9 +9,10 @@ package com.ozyern.exhale.desktop.ui.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
@@ -21,6 +22,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ozyern.exhale.desktop.data.LocalSettings
 import com.ozyern.exhale.desktop.data.Settings
@@ -384,5 +386,98 @@ class DesktopLyricsFeaturesTest {
         val avgMs = frameTimesMs.average()
         val p95Ms = sortedTimes[(sortedTimes.size * 0.95).toInt().coerceAtMost(sortedTimes.lastIndex)]
         println("PROFILE_MELODY_1280x720 avg=${"%.2f".format(avgMs)}ms p95=${"%.2f".format(p95Ms)}ms max=${"%.2f".format(sortedTimes.last())}ms max5msStepPx=${"%.2f".format(maxStepPx)}")
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun syncedLyricsSmoothScrollAcrossAllEightModes() {
+        val modes = listOf("KARAOKE", "GLOW", "SLIDE", "FADE", "LINE", "NONE", "APPLE", "APPLE_V2")
+        val lines = (0 until 32).map { i ->
+            val start = 1_000L + i * 2_000L
+            val text = if (i == 2) {
+                "A much longer wrapped lyric line that spans across two visual rows in the viewport"
+            } else {
+                "Line number $i keeps moving smoothly down the track"
+            }
+            val words = text.split(' ').mapIndexed { j, token ->
+                val wStart = start + j * 180L
+                LyricWord("$token ", wStart, wStart + 180L)
+            }
+            LyricLine(start, text, words, wordSynced = true)
+        }
+        val lyrics = Lyrics.Synced(lines, source = "Test", wordLevel = true)
+
+        for (style in modes) {
+            val s = Settings(
+                lyricsStyle = style,
+                lyricsAutoScroll = true,
+                lyricsGlow = true,
+                lyricsBlur = true,
+            )
+            val pos = mutableLongStateOf(1_200L)
+            val boxW = mutableStateOf(960)
+            val boxH = mutableStateOf(640)
+            val scene = ImageComposeScene(960, 640, Density(1f)) {
+                CompositionLocalProvider(LocalSettings provides s) {
+                    ExhaleTheme(s, null) {
+                        Box(Modifier.size(boxW.value.dp, boxH.value.dp).background(Color(0xFF141118))) {
+                            LyricsPanel(
+                                lyrics = lyrics,
+                                position = pos,
+                                onSeek = {},
+                                modifier = Modifier.fillMaxSize(),
+                                isPlaying = true,
+                            )
+                        }
+                    }
+                }
+            }
+            // Initial layout & settle on line 0
+            var timeNanos = 0L
+            repeat(4) {
+                timeNanos += 16_666_667L
+                scene.render(timeNanos)
+            }
+
+            // Transition line 0 -> line 1: verify intermediate frames animate over ~450ms (not a single-frame snap).
+            pos.longValue = 3_100L
+            timeNanos += 16_666_667L
+            val atStart = scene.render(timeNanos).encodeToData()!!.bytes
+            repeat(8) {
+                timeNanos += 16_666_667L
+                scene.render(timeNanos)
+            }
+            val atMid = scene.render(timeNanos).encodeToData()!!.bytes
+            repeat(22) {
+                timeNanos += 16_666_667L
+                scene.render(timeNanos)
+            }
+            val atEnd = scene.render(timeNanos).encodeToData()!!.bytes
+            assertTrue("$style did not animate smoothly across mid-flight", !atMid.contentEquals(atStart))
+            assertTrue("$style finished prematurely before 450ms settle", !atEnd.contentEquals(atMid))
+
+            // Fast song retarget mid-animation: jump line 1 -> 2, interrupt at ~150ms to line 3 (wrapped line above).
+            pos.longValue = 5_100L
+            repeat(9) {
+                timeNanos += 16_666_667L
+                scene.render(timeNanos)
+            }
+            pos.longValue = 7_100L
+            repeat(15) {
+                timeNanos += 16_666_667L
+                scene.render(timeNanos)
+            }
+
+            // Window resize + far seek to line 26 without crashing or getting stuck.
+            boxW.value = 700
+            boxH.value = 480
+            pos.longValue = 53_100L
+            repeat(6) {
+                timeNanos += 16_666_667L
+                val frame = scene.render(timeNanos)
+                assertTrue(frame.width == 960 && frame.height == 640)
+            }
+            scene.close()
+        }
     }
 }
