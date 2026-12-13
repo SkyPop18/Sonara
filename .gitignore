@@ -206,3 +206,6 @@ apk-out/
 
 # Netlify local state
 .netlify/
+
+# Local reference installers (not to be uploaded in git)
+not to be uplaoded in git/
