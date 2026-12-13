@@ -102,12 +102,23 @@ import kotlin.math.sin
 private const val LeadDeveloperName = "Akshit Uikey"
 private const val LeadDeveloperHandle = "akshit552"
 private const val LeadDeveloperUrl = "https://github.com/$LeadDeveloperHandle"
+private const val CodeDeveloperName = "Akshat Sharma"
+private const val CodeDeveloperHandle = "SkyPop18"
+private const val CodeDeveloperUrl = "https://github.com/$CodeDeveloperHandle"
+private const val CodeDeveloperInstagramHandle = "@sharmaajikiaulad"
+private const val CodeDeveloperInstagramUrl = "https://www.instagram.com/sharmaajikiaulad"
+private const val BuyUsATeaUrl = "https://supportme-akshat.netlify.app/supportme"
 
 private data class SocialLink(val icon: ImageVector, val label: String, val handle: String, val url: String, val accent: Color)
 
-private val SocialLinks = listOf(
+private val LeadSocialLinks = listOf(
     SocialLink(NavIcons.GitHub, "GitHub", "@akshit552", "https://github.com/akshit552", Color(0xFFD7DEE6)),
     SocialLink(NavIcons.Camera, "Instagram", "@akshituikey17", "https://www.instagram.com/akshituikey17/", Color(0xFFE1306C)),
+)
+
+private val CodeDevSocialLinks = listOf(
+    SocialLink(NavIcons.GitHub, "GitHub", "@$CodeDeveloperHandle", CodeDeveloperUrl, Color(0xFFD7DEE6)),
+    SocialLink(NavIcons.Camera, "Instagram", CodeDeveloperInstagramHandle, CodeDeveloperInstagramUrl, Color(0xFFE1306C)),
 )
 
 private data class StackEntry(val name: String, val role: String)
@@ -386,11 +397,30 @@ private fun MakerCard(modifier: Modifier) {
                     Box(Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f)))
                 }
             }
-            SocialLinks.forEach { link ->
+            LeadSocialLinks.forEach { link ->
                 RowDivider(60.dp)
                 LinkRow(link.label, link.handle, { SystemShell.open(link.url) }) {
                     Icon(link.icon, contentDescription = null, tint = link.accent, modifier = Modifier.size(26.dp))
                 }
+            }
+            RowDivider(14.dp)
+            LinkRow(CodeDeveloperName, "Lead code dev · @$CodeDeveloperHandle", { SystemShell.open(CodeDeveloperUrl) }) {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("AS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
+            CodeDevSocialLinks.forEach { link ->
+                RowDivider(60.dp)
+                LinkRow(link.label, link.handle, { SystemShell.open(link.url) }) {
+                    Icon(link.icon, contentDescription = null, tint = link.accent, modifier = Modifier.size(26.dp))
+                }
+            }
+            RowDivider(14.dp)
+            LinkRow("Buy us a tea", "Support the developers", { SystemShell.open(BuyUsATeaUrl) }) {
+                Icon(NavIcons.Sparkles, contentDescription = null, tint = Color(0xFFF5A524), modifier = Modifier.size(26.dp))
             }
         }
     }

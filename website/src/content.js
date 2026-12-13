@@ -59,8 +59,18 @@ export const artFor = (album, angle = 145) =>
 export const TAGLINE = 'Sound, refined.'
 
 export const MAINTAINERS = [
-  { name: 'Akshit Uikey', url: 'https://github.com/akshit552' },
-  { name: 'Akshat Sharma', url: 'https://github.com/SkyPop18' },
+  {
+    name: 'Akshit Uikey',
+    role: 'Lead Developer',
+    url: 'https://github.com/akshit552',
+    instagram: 'https://www.instagram.com/akshituikey17/',
+  },
+  {
+    name: 'Akshat Sharma',
+    role: 'Lead Code Dev',
+    url: 'https://github.com/SkyPop18',
+    instagram: 'https://www.instagram.com/sharmaajikiaulad',
+  },
 ]
 
 export const MAINTAINER = {

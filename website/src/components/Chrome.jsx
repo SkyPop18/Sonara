@@ -103,7 +103,7 @@ export function TopBar() {
           GPL-3.0
         </a>
         <a href={BUY_ME_A_TEA} target="_blank" rel="noreferrer">
-          Buy Me a Tea
+          Buy Us a Tea
         </a>
         <a className="topicon" href={REPO} target="_blank" rel="noreferrer" aria-label="Source on GitHub">
           <GithubIcon />
@@ -252,14 +252,21 @@ export function SiteFooter({ onNotes }) {
                 <a href={MAINTAINERS[0].url} target="_blank" rel="noreferrer">
                   {MAINTAINERS[0].name}
                 </a>
-                {' & '}
+                {' '}({MAINTAINERS[0].role})
+              </li>
+              <li>
                 <a href={MAINTAINERS[1].url} target="_blank" rel="noreferrer">
                   {MAINTAINERS[1].name}
                 </a>
+                {' '}({MAINTAINERS[1].role} ·{' '}
+                <a href={MAINTAINERS[1].instagram} target="_blank" rel="noreferrer">
+                  @sharmaajikiaulad
+                </a>
+                )
               </li>
               <li>
                 <a href={BUY_ME_A_TEA} target="_blank" rel="noreferrer">
-                  Buy Me a Tea
+                  Buy Us a Tea
                 </a>
               </li>
               <li>

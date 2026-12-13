@@ -127,6 +127,8 @@ More details in the [Contributing Guidelines](.github/CONTRIBUTING.md) and [Wind
 ## Credits
 
 - **Lead Developer:** [Akshit Uikey (@akshit552)](https://github.com/akshit552)
+- **Lead Code Dev:** [Akshat Sharma (@SkyPop18)](https://github.com/SkyPop18) · [Instagram (@sharmaajikiaulad)](https://www.instagram.com/sharmaajikiaulad)
+- **Support:** [Buy Us a Tea](https://supportme-akshat.netlify.app/supportme)
 - Built upon open-source foundations including [OpenTune by Arturo254](https://github.com/Arturo254/OpenTune), [Convx](https://github.com/cosmictaserdev-creator/Convx), `libmpv`, Compose Multiplatform, Media3, NewPipe Extractor, Haze, and Kyant Backdrop.
 
 ## Contributing

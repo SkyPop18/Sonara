@@ -37,7 +37,7 @@ using Path = System.Windows.Shapes.Path;
 [assembly: AssemblyTitle("Sonara Setup")]
 #endif
 [assembly: AssemblyProduct("Sonara")]
-[assembly: AssemblyCompany("Akshit Uikey")]
+[assembly: AssemblyCompany("Akshit Uikey & Akshat Sharma")]
 [assembly: AssemblyVersion(SonaraSetup.Product.Version)]
 [assembly: AssemblyFileVersion(SonaraSetup.Product.Version)]
 
@@ -46,9 +46,15 @@ namespace SonaraSetup
     static partial class Product
     {
         public const string Name = "Sonara";
-        public const string Publisher = "Akshit Uikey";
+        public const string Publisher = "Akshit Uikey & Akshat Sharma";
         public const string Tagline = "Sound, refined.";
-        public const string Url = "https://github.com/akshit552";
+        public const string Url = "https://github.com/akshit552/Sonara";
+        public const string LeadDevName = "Akshit Uikey";
+        public const string LeadDevUrl = "https://github.com/akshit552";
+        public const string CodeDevName = "Akshat Sharma";
+        public const string CodeDevUrl = "https://github.com/SkyPop18";
+        public const string CodeDevInstagramUrl = "https://www.instagram.com/sharmaajikiaulad";
+        public const string SupportUrl = "https://supportme-akshat.netlify.app/supportme";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Sonara";
         public const string UninstallerName = "Uninstall Sonara.exe";
 
@@ -870,6 +876,11 @@ namespace SonaraSetup
             buttons.Children.Add(primary);
             frame.Children.Add(buttons);
 
+            if (!uninstall)
+            {
+                frame.Children.Add(CreditsBar());
+            }
+
             Content = frame;
 
             var enter = new ScaleTransform(0.94, 0.94, 440, 300);
@@ -900,6 +911,52 @@ namespace SonaraSetup
                 if (e.Key == Key.Escape) Cancel();
                 if (e.Key == Key.Enter && primary.Enabled) Next();
             };
+        }
+
+        static void OpenUrl(string url)
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception) { }
+        }
+
+        static TextBlock CreditLink(string text, string url, Color color)
+        {
+            var tb = Theme.Text(text, 11.5, FontWeights.Medium, color);
+            tb.TextWrapping = TextWrapping.NoWrap;
+            tb.Cursor = Cursors.Hand;
+            tb.MouseEnter += delegate { tb.Foreground = Theme.Brush(Theme.Ink); tb.TextDecorations = TextDecorations.Underline; };
+            tb.MouseLeave += delegate { tb.Foreground = Theme.Brush(color); tb.TextDecorations = null; };
+            tb.MouseLeftButtonUp += delegate { OpenUrl(url); };
+            return tb;
+        }
+
+        static TextBlock CreditDot()
+        {
+            var dot = Theme.Text(" · ", 11.5, FontWeights.Normal, Theme.Faint);
+            dot.TextWrapping = TextWrapping.NoWrap;
+            return dot;
+        }
+
+        FrameworkElement CreditsBar()
+        {
+            var stack = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(232, 0, 0, 28),
+            };
+            var line1 = new StackPanel { Orientation = Orientation.Horizontal };
+            line1.Children.Add(CreditLink(Product.LeadDevName, Product.LeadDevUrl, Theme.Dim));
+            line1.Children.Add(CreditDot());
+            line1.Children.Add(CreditLink(Product.CodeDevName + " (Lead Code Dev)", Product.CodeDevUrl, Theme.Dim));
+
+            var line2 = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+            line2.Children.Add(CreditLink("Instagram (@sharmaajikiaulad)", Product.CodeDevInstagramUrl, Theme.Faint));
+            line2.Children.Add(CreditDot());
+            line2.Children.Add(CreditLink("Buy us a tea", Product.SupportUrl, Theme.Silver));
+
+            stack.Children.Add(line1);
+            stack.Children.Add(line2);
+            return stack;
         }
 
         FrameworkElement CloseButton()

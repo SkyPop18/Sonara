@@ -12,3 +12,16 @@ d:\Sonara\desktop\app\src\test\kotlin\com\ozyern\exhale\desktop\ui\player\Deskto
 d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\lyrics\DesktopLyricClock.kt
 d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\player\Mpv.kt
 d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\player\DesktopPlayer.kt
+d:\Sonara\desktop\app\src\main\kotlin\com\ozyern\exhale\desktop\ui\settings\AboutPage.kt
+d:\Sonara\desktop\app\build.gradle.kts
+d:\Sonara\desktop\installer\SonaraSetup.cs
+d:\Sonara\app\src\main\kotlin\com\ozyern\exhale\ui\screens\settings\AboutScreen.kt
+d:\Sonara\app\src\main\res\values\exhale_pages_strings.xml
+d:\Sonara\app\src\main\res\values\updater_strings.xml
+d:\Sonara\website\src\content.js
+d:\Sonara\website\src\components\Chrome.jsx
+d:\Sonara\website\index.html
+d:\Sonara\README.md
+d:\Sonara\.gitignore
+d:\Sonara\gradle.properties
+d:\Sonara\desktop\gradle.properties

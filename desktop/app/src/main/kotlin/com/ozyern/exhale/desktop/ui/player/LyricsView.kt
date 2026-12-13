@@ -85,7 +85,6 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -1013,16 +1012,7 @@ private fun LyricLineItem(
     Box(
         Modifier
             .fillMaxWidth()
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                layout(placeable.width, placeable.height) {
-                    val yPos = top + scroll()
-                    val yInt = yPos.roundToInt()
-                    placeable.placeRelativeWithLayer(0, yInt) {
-                        translationY = yPos - yInt
-                    }
-                }
-            }
+            .offset { IntOffset(0, (top + scroll()).roundToInt()) }
             .drawWithContent {
                 val yTop = top + scroll()
                 if (!ready || yTop + size.height < -400f || yTop > viewport + 400f) return@drawWithContent
@@ -1030,7 +1020,9 @@ private fun LyricLineItem(
             }
             .onSizeChanged { onMeasured(it.height) }
             .graphicsLayer {
+                val yPos = top + scroll()
                 translationX = if (rightAligned) -slideOffset else slideOffset
+                translationY = yPos - yPos.roundToInt()
                 scaleX = scale
                 scaleY = scale
                 alpha = lineAlpha

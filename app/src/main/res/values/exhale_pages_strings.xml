@@ -17,6 +17,9 @@
     <string name="exhale_about_build_info_copied">Build info copied</string>
     <string name="exhale_about_developer">Developer</string>
     <string name="exhale_about_lead_developer">Lead developer</string>
+    <string name="exhale_about_lead_code_dev">Lead code dev</string>
+    <string name="exhale_about_buy_us_a_tea">Buy us a tea</string>
+    <string name="exhale_about_buy_us_a_tea_desc">Support the developers</string>
     <string name="exhale_about_source">Source code</string>
     <string name="exhale_about_source_desc">Sonara Music</string>
     <string name="exhale_about_built_on">Built on Convx</string>

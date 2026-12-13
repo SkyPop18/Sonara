@@ -194,6 +194,21 @@ fun AboutScreen(
                     description = { AboutRowSubtitle("@akshituikey17") },
                     onClick = { uriHandler.safeOpenUri(context, "https://www.instagram.com/akshituikey17/") },
                 ),
+                IosSettingsItem(
+                    title = { AboutRowTitle("Akshat Sharma") },
+                    description = { AboutRowSubtitle(stringResource(R.string.exhale_about_lead_code_dev)) },
+                    onClick = { uriHandler.safeOpenUri(context, "https://github.com/SkyPop18") },
+                ),
+                IosSettingsItem(
+                    title = { AboutRowTitle("Instagram") },
+                    description = { AboutRowSubtitle("@sharmaajikiaulad") },
+                    onClick = { uriHandler.safeOpenUri(context, "https://www.instagram.com/sharmaajikiaulad") },
+                ),
+                IosSettingsItem(
+                    title = { AboutRowTitle(stringResource(R.string.exhale_about_buy_us_a_tea)) },
+                    description = { AboutRowSubtitle(stringResource(R.string.exhale_about_buy_us_a_tea_desc)) },
+                    onClick = { uriHandler.safeOpenUri(context, "https://supportme-akshat.netlify.app/supportme") },
+                ),
             ),
         )
         Spacer(Modifier.height(32.dp))

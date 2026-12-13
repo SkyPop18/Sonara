@@ -184,7 +184,7 @@ compose.desktop {
             packageName = "Sonara"
             // MSI versions are MAJOR.MINOR.BUILD with MAJOR <= 255.
             packageVersion = appVersion
-            vendor = "Akshit Uikey"
+            vendor = "Akshit Uikey & Akshat Sharma"
             // Shown as the app's name in Task Manager and Installed apps, so just the name.
             description = "Sonara"
 
