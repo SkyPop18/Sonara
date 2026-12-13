@@ -16,7 +16,7 @@ import java.net.URI
 
 object AppInfo {
     /** The same version as the Android app (versionName in app/build.gradle.kts), written by the build. */
-    val VERSION: String by lazy { buildInfo.getProperty("version")?.takeIf { it.isNotBlank() } ?: "1.0.601" }
+    val VERSION: String by lazy { buildInfo.getProperty("version")?.takeIf { it.isNotBlank() } ?: "1.0.602" }
     const val TAGLINE = "Sound, refined."
 
     /** The short commit this build was made from, written into the jar by the build (writeBuildInfo). */

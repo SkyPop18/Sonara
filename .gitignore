@@ -209,3 +209,6 @@ apk-out/
 
 # Local reference installers (not to be uploaded in git)
 not to be uplaoded in git/
+
+# Website stays local/deployed separately and is excluded from GitHub
+/website/

@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://sonara-music-1sw8.netlify.app/sitemap.xml

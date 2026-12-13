@@ -18,7 +18,7 @@
 
 ## Overview
 
-Welcome to **Sonara** (`v1.0.601`). Sonara brings one unified, high-craft music experience across every screen you listen on:
+Welcome to **Sonara** (`v1.0.602`). Sonara brings one unified, high-craft music experience across every screen you listen on:
 
 - **Sonara for Android** — Kotlin & Jetpack Compose with Brina Glass UI, synced karaoke lyrics, offline downloads, 10-band equalizer, spatial audio, Android Auto, Wear OS companion, and Connect handoff.
 - **Sonara for Windows PC** — Compose Multiplatform desktop app powered by `libmpv`, Nova dual-deck **ONNX Automix** (Beat This + Open-Unmix + Signalsmith Stretch LoopMix), WASAPI exclusive mode, Dolby passthrough, music videos up to 2160p, system tray & media keys, Discord Rich Presence, and Last.fm / ListenBrainz scrobbling.
@@ -83,9 +83,9 @@ Check the [Releases](https://github.com/akshit552/Sonara/releases) page for pre-
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| **Android (Phone / Tablet)** | `Sonara-1.0.601.apk` | Android 8.0+ (API 26+); `universal` (64-bit) & `arm32` variants |
-| **Android TV / Low-End TV** | `Sonara-TV-1.0.601-arm32.apk` | Leanback + D-pad UI, `arm32` (`armeabi-v7a`) for budget TV boxes; `Sonara-TV-1.0.601-universal.apk` for 64-bit / universal |
-| **Windows 10 / 11 (64-bit)** | `Sonara-Setup-1.0.601.exe` | Per-user installer (no admin required) or portable `Sonara-Portable` |
+| **Android (Phone / Tablet)** | `Sonara-1.0.602.apk` | Android 8.0+ (API 26+); `universal` (64-bit) & `arm32` variants |
+| **Android TV / Low-End TV** | `Sonara-TV-1.0.602-arm32.apk` | Leanback + D-pad UI, `arm32` (`armeabi-v7a`) for budget TV boxes; `Sonara-TV-1.0.602-universal.apk` for 64-bit / universal |
+| **Windows 10 / 11 (64-bit)** | `Sonara-Setup-1.0.602.exe` | Per-user installer (no admin required) or portable `Sonara-Portable` |
 
 ## Building from Source
 
