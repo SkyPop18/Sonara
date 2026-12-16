@@ -212,3 +212,7 @@ not to be uplaoded in git/
 
 # Website stays local/deployed separately and is excluded from GitHub
 /website/
+
+# Local lyrics design reference videos/ideas
+Lyrics idea temp/
+
