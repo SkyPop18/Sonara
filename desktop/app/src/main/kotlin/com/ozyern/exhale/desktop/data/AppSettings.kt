@@ -111,6 +111,7 @@ data class Settings(
     val cardTilt: Boolean = true,
     // Lyrics
     val lyricsStyle: String = "KARAOKE",
+    val orbitShowClock: Boolean = true,
     val lyricsFont: String = "DEFAULT",
     val lyricsTextSize: Int = 30,
     val lyricsLineSpacing: Int = 6,
@@ -227,6 +228,7 @@ private fun Settings.toProps(): Map<String, String?> = mapOf(
     "prefer_lossless" to preferLossless.toString(),
     "media_keys" to mediaKeys.toString(),
     "lyrics_style" to lyricsStyle,
+    "orbit_show_clock" to orbitShowClock.toString(),
     "lyrics_font" to lyricsFont,
     "lyrics_text_size" to lyricsTextSize.toString(),
     "lyrics_line_spacing" to lyricsLineSpacing.toString(),
@@ -346,6 +348,7 @@ private fun settingsFrom(get: (String) -> String?): Settings {
         preferLossless = b("prefer_lossless", d.preferLossless),
         mediaKeys = b("media_keys", d.mediaKeys),
         lyricsStyle = s("lyrics_style", d.lyricsStyle),
+        orbitShowClock = b("orbit_show_clock", d.orbitShowClock),
         lyricsFont = s("lyrics_font", d.lyricsFont),
         lyricsTextSize = i("lyrics_text_size", d.lyricsTextSize),
         lyricsLineSpacing = i("lyrics_line_spacing", d.lyricsLineSpacing),

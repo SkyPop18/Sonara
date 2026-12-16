@@ -29,6 +29,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -210,7 +211,7 @@ internal fun Modifier.edgeFade(): Modifier = graphicsLayer { compositingStrategy
         )
     }
 
-internal val LyricsStyleLabels: List<Pair<String, String>> = listOf(
+internal val PlayerStyleChoices: List<Pair<String, String>> = listOf(
     "MELODY" to "Melody",
     "KARAOKE" to "Word by word",
     "APPLE" to "Apple Music",
@@ -221,10 +222,20 @@ internal val LyricsStyleLabels: List<Pair<String, String>> = listOf(
     "FADE" to "Fade",
     "LINE" to "Line by line",
     "NONE" to "Plain",
+    "ORBIT" to "Orbit",
 )
 
+internal val LyricsFontChoices = listOf(
+    "DEFAULT" to "Default", "ROUNDED" to "Rounded", "SERIF" to "Serif", "MONOSPACE" to "Monospace",
+)
+
+internal fun nextLyricsStyle(style: String): String {
+    val index = PlayerStyleChoices.indexOfFirst { it.first == style }
+    return PlayerStyleChoices[(index + 1) % PlayerStyleChoices.size].first
+}
+
 internal fun lyricsStyleLabel(style: String): String =
-    LyricsStyleLabels.firstOrNull { it.first == style }?.second ?: "Word by word"
+    PlayerStyleChoices.firstOrNull { it.first == style }?.second ?: "Word by word"
 
 @Composable
 private fun lyricStyle(
@@ -345,34 +356,37 @@ internal fun LyricsPanel(
             }
 
             if (lyrics is Lyrics.Synced) {
-                val quickAlpha by animateFloatAsState(if (hovered) 1f else 0f, tween(220), label = "lyrics_quick_bar")
-                if (quickAlpha > 0.01f) {
-                    QuickLyricsControls(
-                        style = settings.lyricsStyle,
-                        romanize = romanize,
-                        onCycleStyle = {
-                            val idx = LyricsStyleLabels.indexOfFirst { it.first == settings.lyricsStyle }
-                            val next = LyricsStyleLabels[(idx + 1) % LyricsStyleLabels.size].first
-                            AppSettings.update { it.copy(lyricsStyle = next) }
-                        },
-                        onToggleRomanize = onToggleRomanize,
-                        modifier = Modifier.align(Alignment.BottomStart).padding(12.dp).graphicsLayer { alpha = quickAlpha },
-                    )
-                }
+                LyricsHoverControls(hovered, romanize, onToggleRomanize, offsetMs, nudged, onNudge, onResetNudge)
             }
+        }
+    }
+}
 
-            if (onNudge != null && lyrics is Lyrics.Synced) {
-                val shown by animateFloatAsState(if (hovered || nudged) 1f else 0f, tween(220), label = "sync_chip")
-                if (shown > 0.01f) {
-                    SyncChip(
-                        offsetMs = offsetMs,
-                        nudged = nudged,
-                        onNudge = onNudge,
-                        onReset = onResetNudge,
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).graphicsLayer { alpha = shown },
-                    )
-                }
-            }
+@Composable
+internal fun BoxScope.LyricsHoverControls(
+    hovered: Boolean, romanize: Boolean, onToggleRomanize: (() -> Unit)?,
+    offsetMs: Long, nudged: Boolean, onNudge: ((Long) -> Unit)?, onResetNudge: (() -> Unit)?,
+    stackSync: Boolean = false,
+) {
+    val settings = LocalSettings.current
+    val quickAlpha by animateFloatAsState(if (hovered) 1f else 0f, tween(220), label = "lyrics_quick_bar")
+    if (quickAlpha > 0.01f) {
+        QuickLyricsControls(
+            style = settings.lyricsStyle,
+            romanize = romanize,
+            onCycleStyle = { AppSettings.update { it.copy(lyricsStyle = nextLyricsStyle(it.lyricsStyle)) } },
+            onToggleRomanize = onToggleRomanize,
+            modifier = Modifier.align(Alignment.BottomStart).padding(12.dp).graphicsLayer { alpha = quickAlpha },
+        )
+    }
+    if (onNudge != null) {
+        val shown by animateFloatAsState(if (hovered || nudged) 1f else 0f, tween(220), label = "sync_chip")
+        if (shown > 0.01f) {
+            SyncChip(
+                offsetMs = offsetMs, nudged = nudged, onNudge = onNudge, onReset = onResetNudge,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = if (stackSync) 44.dp else 0.dp)
+                    .padding(12.dp).graphicsLayer { alpha = shown },
+            )
         }
     }
 }
@@ -400,6 +414,14 @@ private fun QuickLyricsControls(
             active = style == "MELODY",
             onClick = onCycleStyle,
         )
+        if (style == "ORBIT") {
+            val font = LocalSettings.current.lyricsFont
+            val index = LyricsFontChoices.indexOfFirst { it.first == font }.coerceAtLeast(0)
+            QuickPill(NavIcons.TextFields, LyricsFontChoices[index].second, font != "DEFAULT") {
+                val next = LyricsFontChoices[(index + 1) % LyricsFontChoices.size].first
+                AppSettings.update { it.copy(lyricsFont = next) }
+            }
+        }
         if (onToggleRomanize != null) {
             QuickPill(
                 icon = NavIcons.Language,

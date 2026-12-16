@@ -145,6 +145,9 @@ import com.ozyern.exhale.desktop.data.Settings
 import com.ozyern.exhale.desktop.lyrics.DesktopLyricsStore
 import com.ozyern.exhale.desktop.lyrics.DesktopRomanizer
 import com.ozyern.exhale.desktop.lyrics.Lyrics
+import com.ozyern.exhale.desktop.ui.player.orbit.OrbitPlayer
+import com.ozyern.exhale.desktop.ui.player.orbit.LocalOrbitMotion
+import com.ozyern.exhale.desktop.ui.player.orbit.rememberOrbitMotion
 import com.ozyern.exhale.desktop.lyrics.LyricsParser
 import com.ozyern.exhale.desktop.lyrics.LyricsRepository
 import com.ozyern.exhale.desktop.lyrics.LyricsSync
@@ -235,12 +238,15 @@ fun FullPlayer(
     val colors by rememberArtworkColors(song.thumbnail.resizedThumbnail(120))
     val videoMode by player.videoMode.collectAsState()
     var panel by remember { mutableStateOf(initialPanel) }
+    val orbit = settings.lyricsStyle == "ORBIT" && panel == PlayerPanel.Lyrics && !videoMode
+    val motion = if (active && !videoMode && settings.lyricsStyle == "ORBIT") rememberOrbitMotion(orbit) else null
+    val transitioning = motion != null && !motion.settled
     // The frame-by-frame lyrics clock runs only while lyrics are showing; otherwise it redrew the whole
     // player at the display's full rate for nothing.
     val smoothPosition = rememberSmoothPositionMs(
         state,
         player.position,
-        active = active && ((panel == PlayerPanel.Lyrics && settings.lyricsStyle != "MELODY") || settings.lyricsPreviewStrip),
+        active = active && ((panel == PlayerPanel.Lyrics && settings.lyricsStyle != "MELODY") || transitioning || settings.lyricsPreviewStrip),
         positionReading = player.positionReading,
         seekGeneration = state.seekGeneration,
     )
@@ -281,10 +287,11 @@ fun FullPlayer(
     // Home or a radio — and the sources that match on runtime have nothing to match against until
     // then, so the first answer is the poor one and this is where the good one arrives.
     val durationKnown = state.durationSeconds > 0
-    val lyrics by produceState<Lyrics?>(initialValue = null, song.id, durationKnown, lyricsRevision) {
+    val loadedLyrics by produceState<Pair<String, Lyrics?>?>(initialValue = null, song.id, durationKnown, lyricsRevision) {
         if (!durationKnown || lyricsRevision > 0) value = null
-        value = LyricsRepository.lyricsFor(song, state.durationSeconds.toInt())
+        value = song.id to LyricsRepository.lyricsFor(song, state.durationSeconds.toInt())
     }
+    val lyrics = loadedLyrics?.second
 
     fun toggle(target: PlayerPanel) {
         panel = if (panel == target) PlayerPanel.None else target
@@ -313,7 +320,7 @@ fun FullPlayer(
         }
     }
 
-    CompositionLocalProvider(LocalPlayerActive provides active) {
+    CompositionLocalProvider(LocalPlayerActive provides active, LocalOrbitMotion provides motion) {
     Box(
         Modifier
             .fillMaxSize()
@@ -335,6 +342,7 @@ fun FullPlayer(
                     Key.Escape -> {
                         when {
                             menuOpen -> menuOpen = false
+                            orbit -> panel = PlayerPanel.None
                             fullLyrics && panel == PlayerPanel.Lyrics -> fullLyrics = false
                             panel != PlayerPanel.None -> panel = PlayerPanel.None
                             else -> onClose()
@@ -369,6 +377,21 @@ fun FullPlayer(
             PlayerBackground(song.thumbnail, colors, settings, paused = !active || !state.isPlaying)
         }
 
+        if (motion != null) {
+            OrbitPlayer(
+                state = state, player = player,
+                lyrics = loadedLyrics?.takeIf { it.first == song.id }?.second,
+                clock = smoothPosition, offset = lyricOffset,
+                romanize = romanizeSong,
+                onToggleRomanize = { DesktopLyricsStore.setRomanizeOverride(song.id, !romanizeSong) },
+                nudged = songNudge != 0L, onNudge = ::nudge, onResetNudge = { LyricsSync.reset(song.id) },
+                motion = motion,
+                onExit = { panel = PlayerPanel.None }, onMenu = { menuOpen = true },
+            )
+        }
+
+        // Keep the actual player controls until their flight into the compact layout finishes.
+        if (motion?.settled != true) {
         Column(Modifier.fillMaxSize().padding(top = LocalTitleBarHeight.current)) {
             val videoAvailable by player.videoAvailable.collectAsState()
             PlayerTopBar(
@@ -382,7 +405,7 @@ fun FullPlayer(
                 onToggleFull = ::toggleFull,
                 onMore = { menuOpen = true },
                 onLeaveVideo = { player.setVideoMode(false) },
-                modifier = dismissGesture.reveal(0.35f, (-10).dp),
+                modifier = dismissGesture.reveal(0.35f, (-10).dp).then(motion?.fade ?: Modifier),
             )
 
             // Watching takes the whole player: the picture, and the chrome that floats over it.
@@ -390,7 +413,7 @@ fun FullPlayer(
                 VideoStage(state, player, Modifier.weight(1f).fillMaxWidth())
             } else {
             AnimatedContent(
-                targetState = fullLyrics && panel == PlayerPanel.Lyrics,
+                targetState = motion == null && fullLyrics && panel == PlayerPanel.Lyrics,
                 transitionSpec = {
                     (fadeIn(tween(340)) + scaleIn(spring(dampingRatio = 0.86f, stiffness = 240f), initialScale = 0.96f)) togetherWith
                         (fadeOut(tween(180)) + scaleOut(tween(220), targetScale = 1.03f))
@@ -418,7 +441,7 @@ fun FullPlayer(
                     SplitPlayer(
                         state = state,
                         player = player,
-                        panel = panel,
+                        panel = if (motion == null) panel else PlayerPanel.None,
                         lyrics = lyrics,
                         position = smoothPosition,
                         lyricOffset = lyricOffset,
@@ -438,6 +461,10 @@ fun FullPlayer(
             }
             }
         }
+
+        }
+
+        if (transitioning) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } })
 
         AnimatedVisibility(visible = menuOpen, enter = fadeIn(tween(160)), exit = fadeOut(tween(140))) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)).pointerInput(Unit) { detectTapGestures { menuOpen = false } })
@@ -795,8 +822,10 @@ private fun NowPlayingColumn(
     val song = state.current ?: return
     val settings = LocalSettings.current
     val videoMode by player.videoMode.collectAsState()
+    val motion = LocalOrbitMotion.current
+    val fade = motion?.fade ?: Modifier
     Column(Modifier.width(width), horizontalAlignment = Alignment.CenterHorizontally) {
-        Artwork(song, art, playing = state.isPlaying || state.isLoading, modifier = dismissGesture, onBounds = onArtworkBounds, alpha = artworkAlpha)
+        Artwork(song, art, playing = state.isPlaying || state.isLoading, modifier = dismissGesture.then(motion?.cover?.source ?: Modifier), onBounds = onArtworkBounds, alpha = artworkAlpha)
 
         Spacer(Modifier.height(26.dp))
 
@@ -807,7 +836,7 @@ private fun NowPlayingColumn(
                 (fadeIn(tween(240)) + slideInVertically(spring(0.8f, 320f)) { it / 3 }) togetherWith
                     (fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 3 })
             },
-            modifier = Modifier.reveal(0.45f, 18.dp),
+            modifier = Modifier.reveal(0.45f, 18.dp).then(fade),
             label = "player_title",
         ) { current ->
             Column(Modifier.fillMaxWidth()) {
@@ -877,7 +906,7 @@ private fun NowPlayingColumn(
                     color = Color.White.copy(alpha = 0.78f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
+                    modifier = fade
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { onToggle(PlayerPanel.Lyrics) }
@@ -889,13 +918,13 @@ private fun NowPlayingColumn(
         }
         Column(Modifier.reveal(0.5f, 20.dp)) { ProgressSection(state, player, settings) }
         Spacer(Modifier.height(4.dp))
-        Box(Modifier.reveal(0.56f, 22.dp)) { TransportRow(state, player) }
+        Box(Modifier.reveal(0.56f, 22.dp).then(motion?.buttons?.source ?: Modifier)) { TransportRow(state, player) }
         Spacer(Modifier.height(10.dp))
-        Box(Modifier.reveal(0.62f, 22.dp)) { VolumeRow(state, player) }
+        Box(Modifier.reveal(0.62f, 22.dp).then(motion?.volume ?: Modifier)) { VolumeRow(state, player) }
         Spacer(Modifier.height(18.dp))
         // The Music app's row under the controls: lyrics, where the sound goes, and what's next.
         Row(
-            Modifier.reveal(0.68f, 22.dp),
+            Modifier.reveal(0.68f, 22.dp).then(fade),
             horizontalArrangement = Arrangement.spacedBy(64.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1032,9 +1061,9 @@ private fun ProgressSection(state: PlayerState, player: DesktopPlayer, settings:
         restHeight = 6.dp,
         transitionWindow = state.transitionWindow,
         mixing = state.mixing,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(LocalOrbitMotion.current?.track?.source ?: Modifier),
     )
-    Row(Modifier.fillMaxWidth().height(24.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(24.dp).then(LocalOrbitMotion.current?.fade ?: Modifier), verticalAlignment = Alignment.CenterVertically) {
         Text(formatTime(shown), style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.6f))
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { QualityBadge(state, settings) }
         Text("-" + formatTime(duration - shown), style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.6f))
@@ -1775,7 +1804,7 @@ internal fun PlayerMenu(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                LyricsStyleLabels.forEach { (id, label) ->
+                PlayerStyleChoices.forEach { (id, label) ->
                     val selected = settings.lyricsStyle == id
                     Box(
                         Modifier

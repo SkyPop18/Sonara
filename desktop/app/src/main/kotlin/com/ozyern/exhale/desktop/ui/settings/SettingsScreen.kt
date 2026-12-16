@@ -157,6 +157,8 @@ import com.ozyern.exhale.desktop.player.DolbyAccess
 import com.ozyern.exhale.desktop.ui.AppShortcuts
 import com.ozyern.exhale.desktop.ui.NavIcons
 import com.ozyern.exhale.desktop.ui.TransportIcons
+import com.ozyern.exhale.desktop.ui.player.PlayerStyleChoices
+import com.ozyern.exhale.desktop.ui.player.LyricsFontChoices
 import com.ozyern.exhale.desktop.ui.account.SignInBrowser
 import com.ozyern.exhale.desktop.ui.feedIntro
 import com.ozyern.exhale.desktop.ui.home.ChromeInsets
@@ -506,29 +508,16 @@ private fun categories(
                     ChoiceItem(
                         "Style",
                         "Choose how synced lyrics animate — including Melody, Apple Music, and Star Crawl.",
-                        listOf(
-                            "MELODY" to "Melody",
-                            "KARAOKE" to "Word by word",
-                            "APPLE" to "Apple Music",
-                            "APPLE_V2" to "Apple Music (letter)",
-                            "STAR_CRAWL" to "Star Crawl",
-                            "GLOW" to "Glow",
-                            "SLIDE" to "Slide",
-                            "FADE" to "Fade",
-                            "LINE" to "Line by line",
-                            "NONE" to "Plain",
-                        ),
+                        PlayerStyleChoices,
                         s.lyricsStyle,
                     ) { v -> update { it.copy(lyricsStyle = v) } }.withIcon(TransportIcons.Lyrics, "lyrics_style"),
+                    SwitchItem("Show Orbit clock", "Show the local time and date above Orbit lyrics.", s.orbitShowClock) { v ->
+                        update { it.copy(orbitShowClock = v) }
+                    }.withIcon(NavIcons.TextFields, "orbit_show_clock"),
                     ChoiceItem(
                         "Font",
                         null,
-                        listOf(
-                            "DEFAULT" to "Default",
-                            "ROUNDED" to "Rounded",
-                            "SERIF" to "Serif",
-                            "MONOSPACE" to "Monospace",
-                        ),
+                        LyricsFontChoices,
                         s.lyricsFont,
                     ) { v -> update { it.copy(lyricsFont = v) } }.withIcon(NavIcons.TextFields, "lyrics_font"),
                     SliderItem("Text size", null, s.lyricsTextSize.toFloat(), 20f..48f, 13, { "${it.roundToInt()} pt" }) { v -> update { it.copy(lyricsTextSize = v.roundToInt()) } }.withIcon(NavIcons.TextFields, "lyrics_text_size"),
