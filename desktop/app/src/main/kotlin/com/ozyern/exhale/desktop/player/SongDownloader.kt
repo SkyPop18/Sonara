@@ -20,6 +20,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -162,7 +164,7 @@ object SongDownloader {
 
         val job = scope.launch {
             AppToast.show("Downloading \"${song.title}\"...")
-            val result = downloadSongFile(song)
+            val result = downloadSemaphore.withPermit { downloadSongFile(song) }
             withContext(Dispatchers.Main) {
                 result.onSuccess {
                     AppToast.show("Downloaded \"${song.title}\" to Music/Sonara")
@@ -394,7 +396,7 @@ object SongDownloader {
             val musicDir = downloadDir()
             val safeName = sanitizedBaseName(song) + ext
             val destFile = File(musicDir, safeName)
-            tempFile = File(musicDir, "$safeName.part")
+            tempFile = File.createTempFile("sonara-", ".part", musicDir)
 
             val reqBuilder = Request.Builder()
                 .url(resolved.url)
@@ -403,19 +405,11 @@ object SongDownloader {
             resolved.headers.origin?.let { reqBuilder.header("Origin", it) }
             resolved.headers.referer?.let { reqBuilder.header("Referer", it) }
 
-            client.newCall(reqBuilder.build()).execute().use { response ->
-                if (!response.isSuccessful) error("HTTP ${response.code}")
-                tempFile.outputStream().use { out ->
-                    response.body.byteStream().copyTo(out)
-                }
-            }
+            AudioTransfer.save(client, reqBuilder.build(), tempFile)
+            currentCoroutineContext().ensureActive()
 
             if (tempFile.exists() && tempFile.length() > 0) {
-                if (destFile.exists()) destFile.delete()
-                if (!tempFile.renameTo(destFile)) {
-                    tempFile.copyTo(destFile, overwrite = true)
-                    tempFile.delete()
-                }
+                java.nio.file.Files.move(tempFile.toPath(), destFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 DesktopPrefs.markDownloaded(song, destFile.absolutePath)
                 Result.success(destFile)
             } else {

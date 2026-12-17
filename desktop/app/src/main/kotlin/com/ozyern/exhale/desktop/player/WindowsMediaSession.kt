@@ -262,7 +262,7 @@ object WindowsMediaSession {
     }
 
     /** One vtable jump: the object's first field is its vtable, and [slot] is the function in it. */
-    private fun call(target: Pointer?, slot: Int, vararg args: Any?): Int {
+    internal fun call(target: Pointer?, slot: Int, vararg args: Any?): Int {
         val self = target ?: return -1
         val vtable = self.getPointer(0)
         val function = Function.getFunction(vtable.getPointer(slot.toLong() * Native.POINTER_SIZE))
@@ -310,7 +310,7 @@ object WindowsMediaSession {
     }
 
     /** A GUID as its sixteen bytes: first three fields little-endian, the last eight as written. */
-    private fun guid(text: String): Memory {
+    internal fun guid(text: String): Memory {
         val hex = text.replace("-", "")
         val memory = Memory(16)
         memory.setInt(0, hex.substring(0, 8).toLong(16).toInt())

@@ -240,7 +240,7 @@ object BrowserSignIn {
     }
 
     /** Chrome writes its DevTools port and path to the profile folder once it's listening. */
-    private suspend fun awaitDevTools(dir: File, process: Process): String = withContext(Dispatchers.IO) {
+    internal suspend fun awaitDevTools(dir: File, process: Process): String = withContext(Dispatchers.IO) {
         val file = File(dir, "DevToolsActivePort")
         val deadline = System.currentTimeMillis() + 30_000
         var exitedAt = 0L
@@ -354,7 +354,7 @@ object BrowserSignIn {
         config("DATASYNC_ID") to config("VISITOR_DATA")
     }.getOrDefault(null to null)
 
-    private suspend fun closeWindow(cdp: CdpConnection?, process: Process?, dir: File) {
+    internal suspend fun closeWindow(cdp: CdpConnection?, process: Process?, dir: File, keepProfile: Boolean = false) {
         if (cdp != null) {
             runCatching { withTimeout(2_000) { cdp.call("Browser.close") } }
             cdp.close()
@@ -364,6 +364,7 @@ object BrowserSignIn {
                 process.descendants().forEach { it.destroy() }
                 process.destroy()
             }
+            if (keepProfile) return@withContext
             // The profile holds the Google session; none of it stays behind. Chrome's helper processes
             // can hold a file for a moment after the window has gone.
             repeat(12) {
@@ -417,7 +418,7 @@ object BrowserSignIn {
 }
 
 /** Just enough of the Chrome DevTools Protocol: numbered calls over one WebSocket, answered by id. */
-private class CdpConnection(url: String) : AutoCloseable {
+internal class CdpConnection(url: String) : AutoCloseable {
     private val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JSONObject>>()
     private val ids = AtomicInteger(1)

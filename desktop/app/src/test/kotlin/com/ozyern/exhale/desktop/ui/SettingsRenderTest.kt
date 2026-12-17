@@ -31,8 +31,9 @@ class SettingsRenderTest {
     fun renderSettings() {
         val out = System.getenv("EXHALE_RENDER_DIR") ?: return
         assumeTrue(out.isNotBlank())
-        for (page in listOf("default", "about")) {
-            val scene = ImageComposeScene(1320, 860, Density(1f)) {
+        for ((page, width) in listOf("default" to 1320, "about" to 1320, "compact" to 790, "narrow" to 710)) {
+            // Width remaining after the main navigation rail. Include both Layout and Effects.
+            val scene = ImageComposeScene(width, if (width < 800) 1750 else 860, Density(1f)) {
                 val settings = AppSettings.current
                 CompositionLocalProvider(LocalSettings provides settings) {
                     ExhaleTheme(settings, null) {
@@ -52,7 +53,7 @@ class SettingsRenderTest {
                     }
                 }
             }
-            repeat(30) { scene.render(it * 16_000_000L) }
+            repeat(30) { scene.render(it * 16_000_000L).close() }
             val image = scene.render(31 * 16_000_000L)
             File(out, "settings-$page.png").writeBytes(image.encodeToData()!!.bytes)
             scene.close()

@@ -62,6 +62,7 @@ import com.ozyern.exhale.desktop.ui.shell.ResizeHandles
 import com.ozyern.exhale.desktop.ui.shell.TitleBarHeight
 import com.ozyern.exhale.desktop.ui.shell.Win32WindowController
 import com.ozyern.exhale.desktop.ui.shell.WindowChrome
+import com.ozyern.exhale.desktop.ui.shell.TaskbarControls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.Path.Companion.toOkioPath
@@ -164,7 +165,15 @@ fun main() {
         }
         val settings by AppSettings.state.collectAsState()
         val artworkSeed by ThemeSeed.artwork.collectAsState()
-        val windowState = rememberWindowState(width = 1320.dp, height = 860.dp)
+        val workArea = remember {
+            val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+            val insets = java.awt.Toolkit.getDefaultToolkit().getScreenInsets(gc)
+            java.awt.Dimension(gc.bounds.width - insets.left - insets.right, gc.bounds.height - insets.top - insets.bottom)
+        }
+        val windowState = rememberWindowState(
+            width = minOf(1320, maxOf(960, workArea.width * 92 / 100), workArea.width).dp,
+            height = minOf(860, maxOf(640, workArea.height * 92 / 100), workArea.height).dp,
+        )
         val closeApp: () -> Unit = {
             SignInBrowser.shutdown()
             exitApplication()
@@ -220,7 +229,13 @@ fun main() {
             onKeyEvent = { AppShortcuts.dispatchPlain(it) },
         ) {
             hostWindow = window
-            window.minimumSize = java.awt.Dimension(960, 640)
+            DisposableEffect(window) {
+                // The Win32 subclass sets the minimum in physical pixels for the current monitor.
+                if (WindowChrome.nativeSupported || !Win32WindowController.isSupported) {
+                    window.minimumSize = java.awt.Dimension(minOf(960, workArea.width), minOf(640, workArea.height))
+                }
+                onDispose { }
+            }
 
             // Another start of Exhale asked for this window: show it, restore it, bring it forward.
             LaunchedEffect(Unit) {
@@ -250,15 +265,30 @@ fun main() {
                 // act on every press twice.
                 if (joined) MediaKeys.stop()
             }
+            LaunchedEffect(player, windowVisible) {
+                if (!windowVisible || !Win32WindowController.isSupported) return@LaunchedEffect
+                val desktop = player?.getOrNull() ?: return@LaunchedEffect
+                val handle = com.sun.jna.Native.getComponentID(window)
+                val buttons = TaskbarControls(handle, desktop::previous, desktop::togglePlayPause, desktop::next)
+                Win32WindowController.taskbar(handle, buttons)
+                try {
+                    desktop.state.collect { state ->
+                        buttons.update(state.isPlaying, state.current != null && !state.isLoading, state.hasNext)
+                    }
+                } finally {
+                    Win32WindowController.taskbar(handle, null)
+                    buttons.close()
+                }
+            }
             var titleBar by remember { mutableStateOf<WindowDecorations.CustomTitleBar?>(null) }
             // The native caption strip is sized in window units; Interface size scales our dp.
             val barHeight = TitleBarHeight.value * settings.uiScale
             DisposableEffect(barHeight) {
                 if (WindowChrome.nativeSupported) {
                     titleBar = WindowChrome.install(window, barHeight)
+                    Win32WindowController.install(window, taskbarOnly = true)
                 } else {
-                    // An undecorated window maximises over the taskbar unless told where to stop.
-                    window.maximizedBounds = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+                    // The native controller uses the work area of the monitor containing this window.
                     Win32WindowController.install(window, windowState, settings.uiScale)
                 }
                 onDispose { }

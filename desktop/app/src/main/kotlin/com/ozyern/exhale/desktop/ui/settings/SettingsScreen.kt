@@ -122,6 +122,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -295,7 +297,7 @@ private fun categories(
     onDiscordLogin: () -> Unit,
 ): List<Category> = listOf(
     Category(
-        "account", "Account", "YouTube Music sign-in", NavIcons.Artists, { it.primary },
+        "account", "Account", "YouTube Music and Spotify", NavIcons.Artists, { it.primary },
         listOf(
             Group(
                 "YouTube Music",
@@ -311,6 +313,9 @@ private fun categories(
                     },
                 ),
             ),
+            Group("Spotify", listOf(
+                CustomItem("Spotify", "Sign in, playlists and refresh", keywords = "spotify login import liked songs") { SpotifyCard() },
+            )),
         ),
     ),
     Category(
@@ -1338,7 +1343,7 @@ private fun ResetMark(settingKey: String?, hovered: Boolean) {
 }
 
 @Composable
-private fun RowShell(
+internal fun RowShell(
     title: String,
     subtitle: String?,
     icon: ImageVector? = null,
@@ -1360,29 +1365,44 @@ private fun RowShell(
         spring(stiffness = Spring.StiffnessHigh),
         label = "row_wash",
     )
-    Row(
-        Modifier
-            .fillMaxWidth()
+    val hasReset = settingKey != null && settingKey in LocalChangedKeys.current
+    Layout(
+        modifier = Modifier.fillMaxWidth()
             .heightIn(min = if (subtitle != null) SettingsStyle.RowHeightWithSubtitle else SettingsStyle.RowHeight)
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = wash))
             .hoverable(interaction)
             .then(if (onClick != null) Modifier.clickable(interactionSource = interaction, indication = null, onClick = onClick) else Modifier)
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (icon != null) {
-            // Android's filled tile at the head of the row, the glyph white on the group's hue.
-            IconSquircle(icon, LocalRowHue.current.takeIf { it.isSpecified } ?: accent)
-            Spacer(Modifier.width(15.dp))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(highlighted(title), fontSize = 15.sp, lineHeight = 20.sp, color = SettingsStyle.Label)
-            subtitle?.let { Text(highlighted(it), fontSize = 13.sp, lineHeight = 17.sp, color = SettingsStyle.SecondaryLabel) }
-        }
-        ResetMark(settingKey, hovered)
-        trailing?.let {
-            Spacer(Modifier.width(12.dp))
-            it()
+        content = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    IconSquircle(icon, LocalRowHue.current.takeIf { it.isSpecified } ?: accent)
+                    Spacer(Modifier.width(15.dp))
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(highlighted(title), fontSize = 15.sp, lineHeight = 20.sp, color = SettingsStyle.Label)
+                    subtitle?.let { Text(highlighted(it), fontSize = 13.sp, lineHeight = 17.sp, color = SettingsStyle.SecondaryLabel) }
+                }
+                ResetMark(settingKey, hovered)
+            }
+            if (trailing != null) Row(verticalAlignment = Alignment.CenterVertically) { trailing() }
+        },
+    ) { children, constraints ->
+        val width = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val control = children.getOrNull(1)?.measure(loose)
+        val gap = 12.dp.roundToPx()
+        val inlineWidth = width - (control?.width ?: 0) - gap
+        val chrome = (if (icon != null) 44.dp else 0.dp) + (if (hasReset) 38.dp else 0.dp)
+        val stacked = control != null && inlineWidth < (chrome + 172.dp).roundToPx()
+        val labelWidth = if (control == null || stacked) width else inlineWidth
+        val header = children.first().measure(loose.copy(minWidth = labelWidth, maxWidth = labelWidth))
+        val contentHeight = if (stacked) header.height + 8.dp.roundToPx() + checkNotNull(control).height
+            else maxOf(header.height, control?.height ?: 0)
+        val height = contentHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            header.placeRelative(0, if (stacked) 0 else (height - header.height) / 2)
+            control?.placeRelative(width - control.width, if (stacked) height - control.height else (height - control.height) / 2)
         }
     }
 }
@@ -1421,10 +1441,27 @@ private fun ItemRow(item: Item) {
 
 @Composable
 private fun ChoiceControl(item: ChoiceItem, accent: Color) {
-    if (item.options.size <= 5 && item.options.sumOf { it.second.length } <= 42) {
-        GlassSegmented(item.options, item.selected, accent, item.onSelect)
-        return
-    }
+    if (item.options.size in 2..5 && item.options.sumOf { it.second.length } <= 42) {
+        val measurer = rememberTextMeasurer()
+        val style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+        val widest = remember(item.options, style, measurer) {
+            item.options.maxOf { measurer.measure(it.second, style, maxLines = 1).size.width }
+        }
+        val labelWidth = with(LocalDensity.current) { widest.toDp() }
+        BoxWithConstraints {
+            val count = item.options.size
+            if ((labelWidth + 8.dp) * count + 6.dp <= maxWidth) {
+                val compact = (labelWidth + 28.dp) * count + 6.dp > maxWidth
+                GlassSegmented(item.options, item.selected, accent, item.onSelect, compact)
+            } else {
+                ChoiceMenu(item)
+            }
+        }
+    } else ChoiceMenu(item)
+}
+
+@Composable
+private fun ChoiceMenu(item: ChoiceItem) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -1459,13 +1496,14 @@ private fun ChoiceControl(item: ChoiceItem, accent: Color) {
 
 /** A segmented control whose selection is one pill that springs between the options. */
 @Composable
-private fun GlassSegmented(options: List<Pair<String, String>>, selected: String, accent: Color, onSelect: (String) -> Unit) {
+private fun GlassSegmented(options: List<Pair<String, String>>, selected: String, accent: Color, onSelect: (String) -> Unit, compact: Boolean) {
     // A pill that springs between the options, and becomes a drop of glass when held and dragged.
     com.ozyern.exhale.desktop.ui.glass.LiquidSegmented(
         labels = options.map { it.second },
         selected = options.indexOfFirst { it.first == selected },
         onSelect = { onSelect(options[it].first) },
         accent = accent,
+        fill = compact,
     )
 }
 
@@ -2220,47 +2258,45 @@ private fun ConnectedDevicesCard() {
     }
 }
 
-/**
- * Settings → Listen Together: the Android app's rooms, on the PC. The host's playback is the
- * room's; a guest's player follows it. Join requests come here for the host to approve.
- */
 @Composable
 private fun ListenTogetherCard() {
     val together = com.ozyern.exhale.desktop.integrations.DesktopListenTogether
     val session by together.session.collectAsState()
     val status by together.status.collectAsState()
-    val name = remember { System.getProperty("user.name")?.takeIf { it.isNotBlank() } ?: "Sonara for Windows" }
-
+    var name by remember { mutableStateOf(DesktopPrefs.raw("jam_display_name") ?: "Sonara for Windows") }
     val room = session
     if (room == null) {
-        RowShell("Start a room", status ?: "Others join with its code and hear what you play, in sync.", NavIcons.Link) {
+        TextSettingRow("Display name", "Your name", name, "Save") {
+            name = it.trim().take(80).ifBlank { "Sonara for Windows" }
+            DesktopPrefs.putAll(mapOf("jam_display_name" to name))
+        }
+        RowDivider()
+        RowShell("Start a room", status ?: "Share the code with friends on mobile or desktop.", NavIcons.Link) {
             Button(onClick = { together.createRoom(name) }) { Text("Create room") }
         }
         RowDivider()
-        TextSettingRow("Join a room", "Room code", "", "Join") { code ->
-            if (code.isNotBlank()) together.joinRoom(code, name)
-        }
+        TextSettingRow("Join a room", "Room code or invite link", "", "Join") { together.joinRoom(it, name) }
         return
     }
 
-    RowShell(
-        "Room ${room.roomCode}",
-        if (room.isHost) "You're the host: everyone hears what plays here." else "Following the host's playback.",
-        NavIcons.Link,
-    ) {
+    RowShell("Room ${room.code}", status ?: "Share this code in Listen Together on your phone.", NavIcons.Link) {
+        OutlinedButton(onClick = {
+            java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(room.code), null)
+        }) { Text("Copy code") }
+        Spacer(Modifier.width(8.dp))
         OutlinedButton(onClick = together::leave) { Text("Leave") }
     }
-    room.pendingJoins.forEach { request ->
+    if (room.host) {
         RowDivider()
-        RowShell("${request.username} wants to join", null, null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { together.reject(request.userId) }) { Text("Decline") }
-                Button(onClick = { together.approve(request.userId) }) { Text("Let in") }
+        ItemRow(SwitchItem("Host controls only", "Only you can change playback.", room.hostOnly, together::hostOnly))
+    }
+    room.members.forEach { member ->
+        RowDivider()
+        RowShell(member.displayName + if (member.memberId == room.id) " (you)" else "",
+            if (member.isHost) "Host" else if (member.connected) "Listening" else "Connecting…") {
+            if (room.host && member.memberId != room.id) {
+                OutlinedButton(onClick = { together.kick(member.memberId) }) { Text("Remove") }
             }
         }
-    }
-    room.users.forEach { user ->
-        RowDivider()
-        RowShell(user.username + if (user.userId == room.userId) " (you)" else "", if (user.isHost) "Host" else "Listening", null)
     }
 }

@@ -54,6 +54,7 @@ internal object Win32WindowController {
         fun IsWindowVisible(hwnd: Pointer): Boolean
         fun GetWindowRect(hwnd: Pointer, rect: IntArray): Boolean
         fun GetClientRect(hwnd: Pointer, rect: IntArray): Boolean
+        fun ClientToScreen(hwnd: Pointer, point: IntArray): Boolean
         fun MonitorFromWindow(hwnd: Pointer, dwFlags: Int): Pointer?
         fun GetMonitorInfoW(hMonitor: Pointer, lpmi: Memory): Boolean
         fun GetDpiForWindow(hwnd: Pointer): Int
@@ -92,6 +93,12 @@ internal object Win32WindowController {
         @Volatile var maxBtnRightPx: Int = -1,
         @Volatile var maxBtnBottomPx: Int = -1,
         @Volatile var stateListenerInstalled: Boolean = false,
+        @Volatile var monitor: Pointer? = null,
+        @Volatile var borderless: Boolean? = null,
+        @Volatile var taskbar: TaskbarControls? = null,
+        @Volatile var taskbarOnly: Boolean = false,
+        @Volatile var moving: Boolean = false,
+        val fitPending: AtomicBoolean = AtomicBoolean(false),
         @Volatile var maxButtonPressed: Boolean = false,
         val closing: AtomicBoolean = AtomicBoolean(false),
     )
@@ -109,6 +116,11 @@ internal object Win32WindowController {
     internal const val WS_CLIPSIBLINGS = 0x04000000
 
     private const val WM_GETMINMAXINFO = 0x0024
+    private const val WM_WINDOWPOSCHANGED = 0x0047
+    private const val WM_DPICHANGED = 0x02E0
+    private const val WM_ENTERSIZEMOVE = 0x0231
+    private const val WM_EXITSIZEMOVE = 0x0232
+    private const val WM_DISPLAYCHANGE = 0x007E
     private const val WM_STYLECHANGING = 0x007C
     private const val WM_NCDESTROY = 0x0082
     private const val WM_NCCALCSIZE = 0x0083
@@ -160,6 +172,10 @@ internal object Win32WindowController {
     private const val DWMWA_USE_IMMERSIVE_DARK_MODE = 20
     private const val DWMWA_WINDOW_CORNER_PREFERENCE = 33
     private const val DWMWCP_ROUND = 2
+    private const val DWMWCP_DONOTROUND = 1
+    private const val DWMWA_BORDER_COLOR = 34
+    private const val DWMWA_COLOR_NONE = -2
+    private const val DWMWA_COLOR_DEFAULT = -1
 
     private const val CLOSE_DWM_WAIT_MS = 190
     private const val TRAY_MINIMIZE_WAIT_MS = 180
@@ -239,7 +255,7 @@ internal object Win32WindowController {
         }
     }
 
-    fun install(frame: Frame, windowState: WindowState? = null, uiScale: Float? = null) {
+    fun install(frame: Frame, windowState: WindowState? = null, uiScale: Float? = null, taskbarOnly: Boolean = false) {
         val u32 = user32 ?: return
         if (!frame.isDisplayable) return
         val hwnd = runCatching { Native.getWindowPointer(frame) }.getOrNull() ?: return
@@ -255,6 +271,8 @@ internal object Win32WindowController {
             created
         }
 
+        entry.taskbarOnly = taskbarOnly
+        if (taskbarOnly) return
         if (windowState != null) {
             entry.stateRef = WeakReference(windowState)
         }
@@ -263,6 +281,7 @@ internal object Win32WindowController {
         }
         entry.closing.set(false)
         ensureStateListener(frame, entry)
+        scheduleFit(u32, hwnd, entry)
 
         val currentStyle = u32.GetWindowLongW(hwnd, GWL_STYLE)
         val targetStyle = computeOverlappedStyle(currentStyle)
@@ -273,11 +292,10 @@ internal object Win32WindowController {
         dwmapi?.let { dwm ->
             val zero = IntByReference(0)
             val one = IntByReference(1)
-            val round = IntByReference(DWMWCP_ROUND)
             runCatching {
                 dwm.DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, zero, 4)
                 dwm.DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, one, 4)
-                dwm.DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, round, 4)
+                updateFrameAppearance(entry, u32.IsZoomed(hwnd) || isFullscreen(entry))
                 dwm.DwmExtendFrameIntoClientArea(hwnd, intArrayOf(1, 1, 1, 1))
             }
         }
@@ -480,13 +498,35 @@ internal object Win32WindowController {
         })
     }
 
+    fun taskbar(handle: Long, controls: TaskbarControls?) {
+        entries[handle]?.taskbar = controls
+    }
+
     private fun createWindowProc(hwndVal: Long): WindowProcCallback = object : WindowProcCallback {
         override fun callback(hwnd: Pointer, uMsg: Int, wParam: Long, lParam: Long): Long {
             val u32 = user32 ?: return 0L
             val entry = entries[hwndVal] ?: return 0L
+            if (entry.taskbar?.message(uMsg, wParam) == true) return 0L
+            if (entry.taskbarOnly && uMsg != WM_NCDESTROY) {
+                return u32.CallWindowProcW(entry.origWndProc, hwnd, uMsg, wParam, lParam)
+            }
             return when (uMsg) {
                 WM_NCCALCSIZE -> handleNcCalcSize(u32, hwnd, wParam, lParam, entry)
                 WM_GETMINMAXINFO -> handleGetMinMaxInfo(u32, hwnd, uMsg, wParam, lParam, entry)
+                WM_WINDOWPOSCHANGED, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_DISPLAYCHANGE -> {
+                    // Let AWT update its graphics configuration and process Windows' suggested DPI rect first.
+                    if (uMsg == WM_ENTERSIZEMOVE) entry.moving = true
+                    val result = u32.CallWindowProcW(entry.origWndProc, hwnd, uMsg, wParam, lParam)
+                    if (uMsg == WM_EXITSIZEMOVE) entry.moving = false
+                    if (!entry.moving && !u32.IsIconic(hwnd)) {
+                        val monitor = u32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                        if (uMsg != WM_WINDOWPOSCHANGED || monitor != entry.monitor || u32.IsZoomed(hwnd) || entry.borderless == true) {
+                            entry.monitor = monitor
+                            scheduleFit(u32, hwnd, entry)
+                        }
+                    }
+                    result
+                }
                 WM_NCACTIVATE -> {
                     if (!u32.IsIconic(hwnd)) u32.CallWindowProcW(entry.origWndProc, hwnd, uMsg, wParam, -1L)
                     else u32.CallWindowProcW(entry.origWndProc, hwnd, uMsg, wParam, lParam)
@@ -578,6 +618,58 @@ internal object Win32WindowController {
         return 0L
     }
 
+    // DWM paints a forced rounded outline outside the client area, across monitor seams.
+    private fun updateFrameAppearance(entry: SubclassEntry, borderless: Boolean) {
+        val dwm = dwmapi ?: return
+        if (entry.borderless == borderless) return
+        entry.borderless = borderless
+        val corner = if (borderless) DWMWCP_DONOTROUND else DWMWCP_ROUND
+        val border = if (borderless) DWMWA_COLOR_NONE else DWMWA_COLOR_DEFAULT
+        dwm.DwmSetWindowAttribute(entry.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, IntByReference(corner), 4)
+        dwm.DwmSetWindowAttribute(entry.hwnd, DWMWA_BORDER_COLOR, IntByReference(border), 4)
+    }
+
+    private fun scheduleFit(u32: User32Ex, hwnd: Pointer, entry: SubclassEntry) {
+        if (!entry.fitPending.compareAndSet(false, true)) return
+        runOnEdtAfter(100) {
+            entry.fitPending.set(false)
+            if (entries[entry.hwndVal] !== entry || entry.closing.get() || entry.moving ||
+                !u32.IsWindowVisible(hwnd) || u32.IsIconic(hwnd)) return@runOnEdtAfter
+            val fullscreen = isFullscreen(entry)
+            val maximized = u32.IsZoomed(hwnd)
+            updateFrameAppearance(entry, fullscreen || maximized)
+            if (fullscreen) return@runOnEdtAfter
+            val mi = readMonitorInfo(u32, hwnd) ?: return@runOnEdtAfter
+            val rect = IntArray(4)
+            if (!u32.GetWindowRect(hwnd, rect)) return@runOnEdtAfter
+            val work = intArrayOf(mi.getInt(20), mi.getInt(24), mi.getInt(28), mi.getInt(32))
+            if (maximized) {
+                val client = IntArray(4)
+                val origin = IntArray(2)
+                if (u32.GetClientRect(hwnd, client) && u32.ClientToScreen(hwnd, origin) &&
+                    origin[0] == work[0] && origin[1] == work[1] &&
+                    client[2] == work[2] - work[0] && client[3] == work[3] - work[1]) return@runOnEdtAfter
+            }
+            val target = fitWindow(rect, work, u32.GetDpiForWindow(hwnd), maximized)
+            if (!rect.contentEquals(target)) {
+                u32.SetWindowPos(hwnd, null, target[0], target[1], target[2] - target[0], target[3] - target[1],
+                    SWP_NOZORDER or SWP_NOACTIVATE)
+            }
+        }
+    }
+
+    internal fun fitWindow(rect: IntArray, work: IntArray, dpi: Int, maximized: Boolean): IntArray {
+        val w = work[2] - work[0]
+        val h = work[3] - work[1]
+        if (w <= 0 || h <= 0) return rect
+        if (maximized) return work
+        val width = (rect[2] - rect[0]).coerceIn(min(w, 960 * max(96, dpi) / 96), w)
+        val height = (rect[3] - rect[1]).coerceIn(min(h, 640 * max(96, dpi) / 96), h)
+        val x = rect[0].coerceIn(work[0], work[2] - width)
+        val y = rect[1].coerceIn(work[1], work[3] - height)
+        return intArrayOf(x, y, x + width, y + height)
+    }
+
     private fun handleGetMinMaxInfo(
         u32: User32Ex,
         hwnd: Pointer,
@@ -601,6 +693,9 @@ internal object Win32WindowController {
                 ptr.setInt(12, workBottom - workTop)
                 ptr.setInt(16, workLeft - monLeft)
                 ptr.setInt(20, workTop - monTop)
+                val dpi = max(96, u32.GetDpiForWindow(hwnd))
+                ptr.setInt(24, min(workRight - workLeft, 960 * dpi / 96))
+                ptr.setInt(28, min(workBottom - workTop, 640 * dpi / 96))
             }
         }
         return result

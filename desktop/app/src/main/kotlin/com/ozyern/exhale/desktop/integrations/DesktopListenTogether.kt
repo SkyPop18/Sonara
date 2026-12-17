@@ -6,317 +6,303 @@
 
 package com.ozyern.exhale.desktop.integrations
 
+import com.ozyern.exhale.desktop.data.DesktopPrefs
 import com.ozyern.exhale.desktop.player.DesktopPlayer
 import com.ozyern.exhale.innertube.models.Artist
 import com.ozyern.exhale.innertube.models.SongItem
-import com.ozyern.exhale.listentogether.CreateRoomPayload
-import com.ozyern.exhale.listentogether.ApproveJoinPayload
-import com.ozyern.exhale.listentogether.JoinApprovedPayload
-import com.ozyern.exhale.listentogether.JoinRejectedPayload
-import com.ozyern.exhale.listentogether.JoinRequestPayload
-import com.ozyern.exhale.listentogether.JoinRoomPayload
-import com.ozyern.exhale.listentogether.ListenTogetherServers
-import com.ozyern.exhale.listentogether.Message
-import com.ozyern.exhale.listentogether.MessageTypes
-import com.ozyern.exhale.listentogether.PlaybackActionPayload
-import com.ozyern.exhale.listentogether.PlaybackActions
-import com.ozyern.exhale.listentogether.RejectJoinPayload
-import com.ozyern.exhale.listentogether.RoomAllocationResponse
-import com.ozyern.exhale.listentogether.RoomCreatedPayload
-import com.ozyern.exhale.listentogether.RoomState
-import com.ozyern.exhale.listentogether.SyncStatePayload
-import com.ozyern.exhale.listentogether.TrackInfo
-import com.ozyern.exhale.listentogether.UserInfo
-import com.ozyern.exhale.listentogether.UserJoinedPayload
-import com.ozyern.exhale.listentogether.UserLeftPayload
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import com.ozyern.exhale.jam.*
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.serialization.json.*
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import java.util.concurrent.TimeUnit
+import java.util.UUID
+import kotlin.math.abs
 
-/**
- * Listen Together on Windows: the same rooms, server and wire protocol as the Android app, so a
- * phone and a PC (or anyone's Exhale) can share one. The host's playback is the room's; a guest's
- * player follows it. Join requests come to the host to approve, as on Android.
- */
 object DesktopListenTogether {
-    data class Session(
-        val roomCode: String,
-        val userId: String,
-        val isHost: Boolean,
-        val users: List<UserInfo>,
-        val pendingJoins: List<JoinRequestPayload> = emptyList(),
-    )
+    internal const val SERVER = "https://api.bitchord.kushagrasingh.in"
+    data class Session(val code: String, val id: String, val members: List<PartyMember>, val hostOnly: Boolean) {
+        val host get() = members.any { it.memberId == id && it.isHost }
+    }
 
+    private val client = JamClient()
+    private val json = client.json
+    private val clock = JamClock()
     private val _session = MutableStateFlow<Session?>(null)
-    val session: StateFlow<Session?> = _session.asStateFlow()
-
+    val session = _session.asStateFlow()
     private val _status = MutableStateFlow<String?>(null)
-    /** A line for the UI: connecting, rejected, closed and the like. */
-    val status: StateFlow<String?> = _status.asStateFlow()
-
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
-    private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
-    private var socket: WebSocket? = null
+    val status = _status.asStateFlow()
     private var player: DesktopPlayer? = null
-    private var scope: CoroutineScope? = null
-    private var pingJob: Job? = null
-    private var hostJob: Job? = null
-    /** While a guest applies the host's change, its own player events are not the room's. */
-    @Volatile private var applying = false
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var membership: PartyMembership? = null
+    private var socket: WebSocket? = null
+    private var connecting: Job? = null
+    private var playbackJob: Job? = null
+    private var ping: Job? = null
+    private var resume: Job? = null
+    private var retry = 0
+    private var playback: PartyPlayback? = null
+    private var queue = PartyQueue()
+    private var observed: Local? = null
+    private var loadingRemote: String? = null
+    private var ready = false
+    private fun now() = System.nanoTime() / 1_000_000L
 
     fun attach(player: DesktopPlayer, scope: CoroutineScope) {
         this.player = player
         this.scope = scope
     }
 
-    private val serverUrl: String get() = ListenTogetherServers.defaultServerUrl
+    fun createRoom(username: String) = enter(null, username)
 
-    private fun httpBase(): String = serverUrl.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://")
+    fun joinRoom(code: String, username: String) {
+        val key = code.trim().substringBefore('?').substringBefore('#').trimEnd('/').substringAfterLast('/')
+            .filter(Char::isLetterOrDigit).uppercase()
+        if (key.length !in 1..12) {
+            _status.value = "Enter a valid room code."
+            return
+        }
+        enter(key, username)
+    }
 
-    fun createRoom(username: String) {
-        val scope = scope ?: return
-        leave()
-        _status.value = "Creating a room…"
-        scope.launch(Dispatchers.IO) {
-            // The code exists before the socket opens: the server routes connections by room.
-            val code = runCatching {
-                http.newCall(Request.Builder().url("${httpBase()}/api/rooms").post(ByteArray(0).toRequestBody()).build())
-                    .execute().use { response ->
-                        if (!response.isSuccessful) null
-                        else json.decodeFromString(RoomAllocationResponse.serializer(), response.body.string()).roomCode
-                    }
-            }.getOrNull()
-            connect(code) { send(MessageTypes.CREATE_ROOM, CreateRoomPayload(username), CreateRoomPayload.serializer()) }
+    private fun enter(code: String?, name: String) {
+        if (connecting?.isActive == true || membership != null) return
+        _status.value = if (code == null) "Creating a room…" else "Joining $code…"
+        connecting = scope.launch(Dispatchers.Main) {
+            val id = DesktopPrefs.raw("jam_device") ?: UUID.randomUUID().toString().also {
+                DesktopPrefs.putAll(mapOf("jam_device" to it))
+            }
+            val request = JoinRequest(id, id, name)
+            try {
+                val result = if (code == null) client.create(SERVER, request) else client.join(SERVER, code, request)
+                membership = result
+                _session.value = Session(result.code, result.you.memberId, result.party.members, result.party.hostOnlyControl)
+                _status.value = "Connecting…"
+                connect(result)
+            } catch (e: JamException) {
+                _status.value = e.message
+            }
         }
     }
 
-    fun joinRoom(code: String, username: String) {
-        leave()
-        val room = code.trim().uppercase()
-        _status.value = "Asking to join $room…"
-        connect(room) { send(MessageTypes.JOIN_ROOM, JoinRoomPayload(room, username), JoinRoomPayload.serializer()) }
-    }
-
-    fun approve(userId: String) {
-        send(MessageTypes.APPROVE_JOIN, ApproveJoinPayload(userId), ApproveJoinPayload.serializer())
-        _session.value = _session.value?.let { s -> s.copy(pendingJoins = s.pendingJoins.filterNot { it.userId == userId }) }
-    }
-
-    fun reject(userId: String) {
-        send(MessageTypes.REJECT_JOIN, RejectJoinPayload(userId), RejectJoinPayload.serializer())
-        _session.value = _session.value?.let { s -> s.copy(pendingJoins = s.pendingJoins.filterNot { it.userId == userId }) }
-    }
-
     fun leave() {
-        if (socket != null) sendBare(MessageTypes.LEAVE_ROOM)
+        val old = membership
+        membership = null
+        connecting?.cancel()
+        stopSocket()
+        retry = 0
+        clock.reset()
+        playback = null
+        queue = PartyQueue()
+        loadingRemote = null
+        _session.value = null
+        _status.value = null
+        if (old != null) scope.launch(Dispatchers.IO) { client.leave(SERVER, old.code, old.token) }
+    }
+
+    private fun stopSocket() {
+        ready = false
         socket?.close(1000, null)
         socket = null
-        pingJob?.cancel()
-        hostJob?.cancel()
-        _session.value = null
+        playbackJob?.cancel()
+        ping?.cancel()
+        resume?.cancel()
     }
 
-    private fun connect(room: String?, onOpen: () -> Unit) {
-        val url = if (room.isNullOrBlank()) serverUrl else "$serverUrl/room/$room"
-        socket = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+    private fun connect(room: PartyMembership) {
+        socket = client.open(SERVER, room.code, room.token, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                onOpen()
-                pingJob?.cancel()
-                pingJob = scope?.launch(Dispatchers.IO) {
-                    while (isActive) {
-                        delay(25_000)
-                        sendBare(MessageTypes.PING)
+                scope.launch(Dispatchers.Main) {
+                    if (socket !== webSocket) return@launch
+                    webSocket.send("""{"type":"sync"}""")
+                    ping = launch {
+                        while (isActive) {
+                            webSocket.send("""{"type":"ping","clientMs":${now()}}""")
+                            delay(5_000)
+                            player?.let {
+                                webSocket.send("""{"type":"report","positionMs":${position()},"isPlaying":${it.state.value.isPlaying}}""")
+                            }
+                        }
                     }
                 }
             }
 
-            override fun onMessage(webSocket: WebSocket, text: String) = handle(text)
-
-            override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                // JSON is all this client asks for; anything else is not for it.
-                if (bytes.size > 0 && bytes[0] == '{'.code.toByte()) handle(bytes.utf8())
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (socket === webSocket) {
-                    _status.value = "Couldn't reach the Listen Together server."
-                    _session.value = null
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                scope.launch(Dispatchers.Main) {
+                    if (socket !== webSocket) return@launch
+                    try {
+                        receive(json.parseToJsonElement(text).jsonObject)
+                    } catch (_: IllegalArgumentException) {
+                        _status.value = "Couldn't read a party update."
+                    }
                 }
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (socket === webSocket) _session.value = null
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost(webSocket)
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost(webSocket)
+
+            private fun lost(source: WebSocket) {
+                scope.launch(Dispatchers.Main) {
+                    if (socket !== source) return@launch
+                    stopSocket()
+                    if (++retry > 4) {
+                        leave()
+                        _status.value = "Connection lost. Please join again."
+                        return@launch
+                    }
+                    _status.value = "Reconnecting…"
+                    delay(1000L * retry)
+                    if (membership === room) connect(room)
+                }
             }
         })
     }
 
-    private fun handle(text: String) {
-        val message = runCatching { json.decodeFromString(Message.serializer(), text) }.getOrNull() ?: return
-        val payload = message.payload
-        fun <T> read(serializer: KSerializer<T>): T? = payload?.let { runCatching { json.decodeFromJsonElement(serializer, it) }.getOrNull() }
-        scope?.launch(Dispatchers.Main) {
-            when (message.type) {
-                MessageTypes.ROOM_CREATED -> read(RoomCreatedPayload.serializer())?.let { created ->
-                    _status.value = null
-                    _session.value = Session(created.roomCode, created.userId, isHost = true, users = created.state?.users.orEmpty())
-                    startHosting()
+    private fun receive(frame: JsonObject) {
+        val room = _session.value ?: return
+        when (frame["type"]?.jsonPrimitive?.content) {
+            "welcome" -> {
+                val snapshot = json.decodeFromJsonElement<PartySnapshot>(frame.getValue("party"))
+                _session.value = room.copy(members = snapshot.members, hostOnly = snapshot.hostOnlyControl)
+                queue = snapshot.queue
+                _status.value = null
+                retry = 0
+                ready = true
+                playback = snapshot.playback
+                val local = current()
+                if (snapshot.playback.track == null && room.host) publishTrack()
+                else applyRemote(snapshot.playback)
+                observed = current()
+                playbackJob?.cancel()
+                if (local != null) playbackJob = scope.launch(Dispatchers.Main) {
+                    player?.state?.collect { localChange() }
                 }
-                MessageTypes.JOIN_APPROVED -> read(JoinApprovedPayload.serializer())?.let { approved ->
-                    _status.value = null
-                    _session.value = Session(approved.roomCode, approved.userId, isHost = false, users = approved.state.users)
-                    follow(approved.state)
-                }
-                MessageTypes.JOIN_REJECTED -> {
-                    _status.value = read(JoinRejectedPayload.serializer())?.reason ?: "The host said no."
-                    leave()
-                }
-                MessageTypes.JOIN_REQUEST -> read(JoinRequestPayload.serializer())?.let { request ->
-                    _session.value = _session.value?.let { it.copy(pendingJoins = it.pendingJoins + request) }
-                }
-                MessageTypes.USER_JOINED -> read(UserJoinedPayload.serializer())?.let { joined ->
-                    _session.value = _session.value?.let { s ->
-                        s.copy(users = s.users.filterNot { it.userId == joined.userId } + UserInfo(joined.userId, joined.username, isHost = false))
-                    }
-                    // A new guest gets where the room is right now.
-                    if (_session.value?.isHost == true) broadcastTrack()
-                }
-                MessageTypes.USER_LEFT -> read(UserLeftPayload.serializer())?.let { left ->
-                    _session.value = _session.value?.let { s -> s.copy(users = s.users.filterNot { it.userId == left.userId }) }
-                }
-                MessageTypes.SYNC_PLAYBACK -> read(PlaybackActionPayload.serializer())?.let(::followAction)
-                MessageTypes.SYNC_STATE -> read(SyncStatePayload.serializer())?.let { state ->
-                    follow(state.currentTrack, state.isPlaying, state.position)
-                }
-                MessageTypes.KICKED, MessageTypes.ROOM_CLOSED -> {
-                    _status.value = if (message.type == MessageTypes.KICKED) "You were removed from the room." else "The room closed."
-                    leave()
-                }
-                MessageTypes.ERROR -> _status.value = "Listen Together: ${payload?.toString()?.take(120) ?: "error"}"
+            }
+            "members" -> _session.value = room.copy(
+                members = frame["members"]?.let { json.decodeFromJsonElement<List<PartyMember>>(it) } ?: room.members,
+                hostOnly = frame["hostOnlyControl"]?.jsonPrimitive?.booleanOrNull ?: room.hostOnly,
+            )
+            "queue" -> queue = json.decodeFromJsonElement(frame.getValue("queue"))
+            "state" -> {
+                val next = json.decodeFromJsonElement<PartyPlayback>(frame.getValue("playback"))
+                if (next.seq <= (playback?.seq ?: -1)) return
+                playback = next
+                if (next.updatedBy != room.id) applyRemote(next)
+            }
+            "pong" -> {
+                val first = !clock.synced
+                clock.observe(frame.getValue("clientMs").jsonPrimitive.long, frame.getValue("serverMs").jsonPrimitive.long, now())
+                if (first) playback?.takeIf { it.updatedBy != room.id }?.let(::applyRemote)
+            }
+            "error" -> _status.value = frame["message"]?.jsonPrimitive?.contentOrNull ?: "Party control refused."
+            "bye" -> {
+                leave()
+                _status.value = "You left the party."
             }
         }
     }
 
-    // Host: the room plays what this PC plays.
-
-    private fun startHosting() {
-        val player = player ?: return
-        hostJob?.cancel()
-        hostJob = scope?.launch {
-            var lastTrack: String? = null
-            player.state
-                .map { Triple(it.current?.id, it.isPlaying, it.seekGeneration) }
-                .distinctUntilChanged()
-                .collect { (track, playing, _) ->
-                    if (track != lastTrack) {
-                        lastTrack = track
-                        broadcastTrack()
-                    } else {
-                        playback(if (playing) PlaybackActions.PLAY else PlaybackActions.PAUSE)
-                    }
-                }
-        }
+    private fun control(action: String, body: JsonObjectBuilder.() -> Unit) {
+        if (!ready) return
+        socket?.send(buildJsonObject {
+            put("type", "control")
+            put("action", action)
+            body()
+        }.toString())
     }
 
-    private fun broadcastTrack() {
-        val player = player ?: return
-        val song = player.state.value.current ?: return
-        playback(PlaybackActions.CHANGE_TRACK, track = song.toTrackInfo())
-        playback(if (player.state.value.isPlaying) PlaybackActions.PLAY else PlaybackActions.PAUSE)
-    }
+    fun hostOnly(enabled: Boolean) = control("setHostOnlyControl") { put("enabled", enabled) }
+    fun kick(id: String) = control("kick") { put("memberId", id) }
 
-    private fun playback(action: String, track: TrackInfo? = null) {
-        val player = player ?: return
-        send(
-            MessageTypes.PLAYBACK_ACTION,
-            PlaybackActionPayload(
-                action = action,
-                trackId = track?.id ?: player.state.value.current?.id,
-                trackInfo = track,
-                position = (player.position.value * 1000).toLong(),
-            ),
-            PlaybackActionPayload.serializer(),
-        )
-    }
+    private data class Local(val id: String?, val playing: Boolean, val seek: Int)
+    private fun current() = player?.state?.value?.let { Local(it.current?.id, it.isPlaying, it.seekGeneration) }
+    private fun position() = ((player?.position?.value ?: 0.0) * 1000).toLong().coerceAtLeast(0)
 
-    // Guest: this PC plays what the room plays.
-
-    private fun follow(state: RoomState) = follow(state.currentTrack, state.isPlaying, state.position)
-
-    private fun follow(track: TrackInfo?, playing: Boolean, positionMs: Long) {
-        val player = player ?: return
-        if (track == null) return
-        withApplying {
-            if (player.state.value.current?.id != track.id) {
-                player.play(listOf(track.toSongItem()), 0, positionMs / 1000.0)
-            } else {
-                player.seekTo(positionMs / 1000.0)
-            }
-            if (player.state.value.isPlaying != playing) player.togglePlayPause()
-        }
-    }
-
-    private fun followAction(action: PlaybackActionPayload) {
-        val session = _session.value ?: return
-        if (session.isHost || action.fromUserId == session.userId) return
-        val player = player ?: return
-        withApplying {
-            when (action.action) {
-                PlaybackActions.CHANGE_TRACK -> action.trackInfo?.let { player.play(listOf(it.toSongItem()), 0, (action.position ?: 0) / 1000.0) }
-                PlaybackActions.PLAY -> {
-                    action.position?.let { player.seekTo(it / 1000.0) }
-                    if (!player.state.value.isPlaying) player.togglePlayPause()
-                }
-                PlaybackActions.PAUSE -> if (player.state.value.isPlaying) player.togglePlayPause()
-                PlaybackActions.SEEK -> action.position?.let { player.seekTo(it / 1000.0) }
+    private fun localChange() {
+        val room = _session.value ?: return
+        val local = current() ?: return
+        if (player?.state?.value?.isLoading == true) return
+        val before = observed
+        observed = local
+        if (loadingRemote != null) {
+            val target = loadingRemote
+            loadingRemote = null
+            if (target == local.id) {
+                playback?.let(::applyRemote)
+                return
             }
         }
+        if (before == local || local.id == null || player?.state?.value?.error != null) return
+        // Engine play/pause notifications can arrive after applyRemote has returned.
+        if (before?.id == local.id && before.seek == local.seek && playback?.track?.videoId == local.id &&
+            playback?.isPlaying == local.playing) return
+        if (room.hostOnly && !room.host) {
+            if (local.playing) playback?.let(::applyRemote)
+            return
+        }
+        when {
+            before?.id != local.id -> publishTrack()
+            before.playing != local.playing -> control(if (local.playing) "play" else "pause") { put("positionMs", position()) }
+            before.seek != local.seek -> control("seek") { put("positionMs", position()) }
+        }
     }
 
-    private inline fun withApplying(block: () -> Unit) {
-        applying = true
-        try { block() } finally { applying = false }
+    private fun publishTrack() {
+        val state = player?.state?.value ?: return
+        val song = state.current ?: return
+        control("setTrack") {
+            put("track", json.encodeToJsonElement(song.partyTrack()))
+            put("positionMs", position())
+            put("isPlaying", state.isPlaying)
+        }
+        val start = (state.index - 10).coerceAtLeast(0)
+        control("setQueue") {
+            put("queue", json.encodeToJsonElement(state.queue.drop(start).take(50).map { it.partyTrack() }))
+            put("queueIndex", state.index - start)
+        }
     }
 
-    private fun <T> send(type: String, payload: T, serializer: KSerializer<T>) {
-        val element = json.encodeToJsonElement(serializer, payload)
-        socket?.send(json.encodeToString(Message.serializer(), Message(type, element)))
-    }
-
-    private fun sendBare(type: String) {
-        socket?.send(json.encodeToString(Message.serializer(), Message(type, null)))
+    private fun applyRemote(next: PartyPlayback) {
+        val p = player ?: return
+        val track = next.track ?: return
+        resume?.cancel()
+        val synced = clock.isFresh(now())
+        val time = if (synced) clock.serverNow(now()) else next.anchorMs
+        val target = if (synced) JamSync.positionAt(next, time).coerceAtLeast(0)
+            else maxOf(next.positionMs, next.effectivePositionMs)
+        if (p.state.value.current?.id != track.videoId) {
+            loadingRemote = track.videoId
+            val index = next.queueIndex
+            if (queue.items.getOrNull(index)?.videoId == track.videoId) {
+                p.play(queue.items.map { it.song() }, index, target / 1000.0)
+            } else p.play(listOf(track.song()), 0, target / 1000.0)
+        }
+        observed = current()
+        if (p.state.value.isLoading) {
+            loadingRemote = track.videoId
+            return
+        }
+        loadingRemote = null
+        if (abs(position() - target) > 350) p.seekTo(target / 1000.0)
+        val wait = JamSync.startDelayMs(next, time)
+        if (wait in 1..5000 && !p.state.value.isPlaying) {
+            resume = scope.launch(Dispatchers.Main) {
+                delay(wait)
+                if (p.state.value.current?.id == track.videoId && !p.state.value.isPlaying) p.togglePlayPause()
+                observed = current()
+            }
+        } else if (p.state.value.isPlaying != next.isPlaying) p.togglePlayPause()
+        observed = current()
     }
 }
 
-private fun SongItem.toTrackInfo() = TrackInfo(
-    id = id,
-    title = title,
-    artist = artists.joinToString { it.name },
-    album = album?.name,
-    duration = (duration ?: 0) * 1000L,
-    thumbnail = thumbnail,
-)
+private fun SongItem.partyTrack() = PartyTrack(id, title, artists.joinToString { it.name }, thumbnail, duration?.times(1000L))
 
-private fun TrackInfo.toSongItem() = SongItem(
-    id = id,
-    title = title,
+private fun PartyTrack.song() = SongItem(
+    id = videoId, title = title,
     artists = artist.split(", ").filter { it.isNotBlank() }.map { Artist(it, null) },
-    duration = (duration / 1000).toInt().takeIf { it > 0 },
-    thumbnail = thumbnail.orEmpty(),
+    duration = durationMs?.let { (it / 1000).toInt() }?.takeIf { it > 0 },
+    thumbnail = thumbnailUrl.orEmpty(),
 )

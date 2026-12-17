@@ -109,7 +109,10 @@ object MusicLinks {
     }
 
     /** The same thing on YouTube Music: the first result whose title carries this one's. */
-    private suspend fun find(ref: Ref): YTItem? {
+    internal suspend fun matchSong(title: String, artist: String): SongItem? =
+        find(Ref(title, artist, false), strict = true) as? SongItem
+
+    private suspend fun find(ref: Ref, strict: Boolean = false): YTItem? {
         val query = "${ref.title} ${ref.artist}".trim()
         val title = norm(ref.title.replace(Regex("""\s*[(\[].*?[)\]]"""), ""))
         val artist = norm(ref.artist).split(' ').filter { it.length > 2 }.toSet()
@@ -125,7 +128,8 @@ object MusicLinks {
         } else {
             val songs = YouTube.search(query, YouTube.SearchFilter.FILTER_SONG).getOrNull()?.items
                 ?.filterIsInstance<SongItem>().orEmpty()
-            songs.take(6).firstOrNull { matches(it.title, it.artists.joinToString(" ") { a -> a.name }) } ?: songs.firstOrNull()
+            songs.take(6).firstOrNull { matches(it.title, it.artists.joinToString(" ") { a -> a.name }) }
+                ?: if (strict) null else songs.firstOrNull()
         }
     }
 

@@ -240,6 +240,7 @@ object DesktopPrefs {
         _downloaded.value = updated
     }
 
+    @Synchronized
     fun markDownloaded(song: SongItem, filePath: String? = null) {
         val updatedIds = _downloaded.value + song.id
         val updatedSongs = listOf(song) + _downloadedSongs.value.filterNot { it.id == song.id }
@@ -360,9 +361,10 @@ object DesktopPrefs {
     private val _playlists = MutableStateFlow(readPlaylists())
     val playlists: StateFlow<List<UserPlaylist>> = _playlists.asStateFlow()
 
-    fun createPlaylist(name: String): UserPlaylist {
+    fun createPlaylist(name: String, songs: List<SongItem> = emptyList()): UserPlaylist {
         val id = "local:${System.currentTimeMillis()}"
-        val playlist = UserPlaylist(id = id, name = name)
+        val playlist = UserPlaylist(id = id, name = name, songIds = songs.map { it.id }, thumbnail = songs.firstOrNull()?.thumbnail)
+        if (songs.isNotEmpty()) putRecords("playlist_songs_$id", encodeSongs(songs))
         val updated = _playlists.value + playlist
         savePlaylists(updated)
         return playlist

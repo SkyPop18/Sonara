@@ -56,6 +56,7 @@ dependencies {
     implementation(libs.coil)
     implementation(libs.coil.network.okhttp)
     implementation(libs.okhttp)
+    implementation("org.jetbrains.kotlinx:atomicfu-jvm:0.28.0")
     implementation(libs.jna)
     // Reading GitHub's release list for the updates page.
     implementation(libs.json)
@@ -209,6 +210,8 @@ compose.desktop {
 // the shared module rather than copied, so the two apps can never drift apart on the wire.
 // ServerClock is left out: it needs atomicfu, and the desktop client keeps its own simpler clock.
 kotlin.sourceSets.named("main") {
-    kotlin.srcDir("../../feature/listen-together/domain/src/commonMain/kotlin/com/ozyern/exhale/listentogether")
-    kotlin.exclude("**/ServerClock.kt")
+    // The phone's active Listen Together screen uses Jam. Only its platform-neutral transport is shared.
+    kotlin.srcDir("../../feature/listen-together/domain/src/commonMain/kotlin/com/ozyern/exhale/jam")
+    kotlin.srcDir("../../app/src/main/kotlin/com/ozyern/exhale/jam")
+    kotlin.exclude("**/JamManager.kt")
 }

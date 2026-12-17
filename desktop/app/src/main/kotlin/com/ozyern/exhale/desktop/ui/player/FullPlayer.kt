@@ -552,15 +552,15 @@ private fun SplitPlayer(
         if (panelOpen && shownPanel != panel) shownPanel = panel
 
         val columnWidth = (maxWidth * (1f / (1f + 1.15f * panelFraction)) - 24.dp).coerceIn(300.dp, 560.dp)
-        // What sits under the cover — title, progress, transport, volume, the row of panel buttons —
-        // needs about 360dp.
-        val art = minOf(columnWidth, maxHeight - 360.dp).coerceIn(200.dp, 560.dp)
+        // Short displays limit the cover's height, but the transport still needs 272 dp across.
+        val preview = LocalSettings.current.lyricsPreviewStrip && lyrics is Lyrics.Synced && panel != PlayerPanel.Lyrics
+        val art = minOf(columnWidth, maxHeight - if (preview) 396.dp else 360.dp).coerceIn(128.dp, 560.dp)
+        val controlsWidth = minOf(columnWidth, maxOf(art, 420.dp))
 
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             if (lyricsLeft) PanelSlot(panelFraction, shownPanel, state, player, lyrics, position, lyricOffset, nudged, romanize, onToggleRomanize, onNudge, onResetNudge, leading = true)
             Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                // Title, progress, controls and volume line up under the cover, as the Music app sets them.
-                NowPlayingColumn(state, player, art, art, dismissGesture, onArtworkBounds, artworkAlpha, panel, lyrics, position, lyricOffset, romanize, onToggle, onMore)
+                NowPlayingColumn(state, player, art, controlsWidth, dismissGesture, onArtworkBounds, artworkAlpha, panel, lyrics, position, lyricOffset, romanize, onToggle, onMore)
             }
             if (!lyricsLeft) PanelSlot(panelFraction, shownPanel, state, player, lyrics, position, lyricOffset, nudged, romanize, onToggleRomanize, onNudge, onResetNudge, leading = false)
         }
